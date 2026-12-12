@@ -99,6 +99,27 @@ async def main():
     if not key:
         print("[METRICS] APIFY_API_TOKEN missing; no requests and no rows written",flush=True)
         return
+    # Read-only auth preflight; never print credentials or response bodies.
+    import re
+    print(f"[METRICS] token_prefix_valid={key.startswith('apify_api_')} token_length={len(key)}",flush=True)
+    async with httpx.AsyncClient(follow_redirects=False,timeout=20) as auth_client:
+        try:
+            response=await auth_client.get("https://api.apify.com/v2/users/me",headers={"Authorization":"Bearer "+key})
+        except httpx.HTTPError as exc:
+            raise RuntimeError("apify_auth_"+type(exc).__name__) from None
+        reason="unknown"
+        if response.status_code!=200:
+            try:
+                value=response.json().get("error",{}).get("type")
+                if isinstance(value,str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}",value):
+                    reason=value
+            except (ValueError,TypeError,AttributeError):
+                pass
+        print(f"[METRICS] auth_http={response.status_code} auth_reason={reason if response.status_code!=200 else 'ok'}",flush=True)
+        if response.status_code==401:
+            raise RuntimeError("Apify token rejected; no paid calls")
+        if response.status_code not in (200,403):
+            raise RuntimeError("Apify auth preflight unavailable; no paid calls")
     validate_target()
     conn=await asyncpg.connect(DATABASE_URL,statement_cache_size=0,timeout=20,command_timeout=30)
     try:
