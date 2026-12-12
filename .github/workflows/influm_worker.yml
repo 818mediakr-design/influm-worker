@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - 'influm_worker.py'
+      - 'social_adapters.py'
+      - 'social_public_worker.py'
       - '.github/workflows/influm_worker.yml'
   schedule:
     - cron: '7,22,37,52 * * * *'
@@ -39,3 +41,24 @@ jobs:
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
           YOUTUBE_ANALYTICS_APPROVED: ${{ vars.YOUTUBE_ANALYTICS_APPROVED }}
         run: python influm_worker.py
+
+  run-public-social:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install asyncpg==0.30.0 httpx==0.28.1
+      - name: Collect licensed public social references
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python social_public_worker.py
