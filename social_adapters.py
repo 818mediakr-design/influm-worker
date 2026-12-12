@@ -280,3 +280,118 @@ def parse_authorized_profile_metadata(platform, username, document):
     return {"platform":platform,"username":parsed[1],"profile_url":parsed[2],
             "followers_count":next(iter(observed)) if len(observed)==1 else None,
             "median_view_count":None,"engagement_rate":None,"platform_user_id":None}
+
+
+# Paid third-party public metrics provider. No credential or response bodies in logs.
+import statistics
+from decimal import Decimal
+APIFY_ACTORS = {"instagram_profile":"apify~instagram-profile-scraper",
+                "instagram_reels":"apify~instagram-reel-scraper",
+                "tiktok":"clockworks~tiktok-profile-scraper"}
+
+async def apify_rows(client, token, actor, payload, max_items):
+    if not token or actor not in APIFY_ACTORS:
+        raise ProviderError("apify_credentials_or_actor_missing")
+    try:
+        r=await client.post("https://api.apify.com/v2/actors/"+APIFY_ACTORS[actor]+"/run-sync-get-dataset-items",
+            headers={"Authorization":"Bearer "+token},json=payload,
+            params={"timeout":180,"maxItems":max_items,"maxTotalChargeUsd":0.25},
+            timeout=210,follow_redirects=False)
+    except httpx.HTTPError as exc:
+        raise ProviderError("apify_"+type(exc).__name__) from None
+    if r.status_code != 200 and r.status_code != 201:
+        raise ProviderError("apify_http_"+str(r.status_code),r.status_code)
+    try:
+        data=r.json()
+    except ValueError:
+        raise ProviderError("apify_invalid_json") from None
+    if not isinstance(data,list):
+        raise ProviderError("apify_invalid_response")
+    return [x for x in data if isinstance(x,dict)]
+
+def stable_id(value):
+    if isinstance(value,str) and re.fullmatch(r"[0-9]{1,30}",value):
+        return value
+    if type(value) is int and value>0:
+        return str(value)
+    return None
+
+def latest_video_metrics(rows, *, id_key, date_key, view_key, like_key, comment_key):
+    # Need 15 distinct dated records and all necessary values; do not fill missing values.
+    dedup={}
+    for row in rows:
+        key=row.get(id_key)
+        stamp=row.get(date_key)
+        if not key or not isinstance(stamp,str):
+            continue
+        try:
+            ts=datetime.fromisoformat(stamp.replace("Z","+00:00"))
+            if ts.tzinfo is None or ts>datetime.now(timezone.utc):
+                continue
+        except ValueError:
+            continue
+        dedup[str(key)]=(ts,row)
+    selected=[r for _,r in sorted(dedup.values(),key=lambda x:x[0],reverse=True)[:15]]
+    if len(selected)!=15:
+        return None,None
+    views=[count(r.get(view_key)) for r in selected]
+    likes=[count(r.get(like_key)) for r in selected]
+    comments=[count(r.get(comment_key)) for r in selected]
+    if any(x is None for x in views):
+        return None,None
+    median=statistics.median(views)
+    rate=None if any(x is None for x in likes+comments) or sum(views)==0 else Decimal(sum(likes)+sum(comments))/Decimal(sum(views))
+    return median,rate
+
+async def apify_instagram(client,token,names):
+    profiles=await apify_rows(client,token,"instagram_profile",{"usernames":names,"includeAboutSection":False},len(names))
+    valid={}
+    for p in profiles:
+        name=p.get("username")
+        if not isinstance(name,str) or name.lower() not in names or p.get("private") is True:
+            continue
+        identity=stable_id(p.get("id"))
+        followers=count(p.get("followersCount"))
+        if not identity or followers is None:
+            continue
+        valid[name.lower()]=(identity,p,followers)
+    if not valid:
+        return {}
+    try:
+        reels=await apify_rows(client,token,"instagram_reels",
+            {"username":list(valid),"resultsLimit":15,"skipPinnedPosts":True,"skipTrialReels":True,
+             "includeSharesCount":False,"includeTranscript":False,"includeDownloadedVideo":False},15*len(valid))
+    except ProviderError:
+        reels=[]
+    out={}
+    for name,(identity,p,followers) in valid.items():
+        own=[r for r in reels if str(r.get("ownerId"))==identity and str(r.get("ownerUsername","")).lower()==name]
+        median,rate=latest_video_metrics(own,id_key="id",date_key="timestamp",view_key="videoViewCount",like_key="likesCount",comment_key="commentsCount")
+        out[name]=Profile("instagram",identity,name,p.get("fullName"),"https://www.instagram.com/"+name+"/",followers,median,rate)
+    return out
+
+async def apify_tiktok(client,token,names):
+    rows=await apify_rows(client,token,"tiktok",
+       {"profiles":names,"resultsPerPage":15,"profileScrapeSections":["videos"],"profileSorting":"latest",
+        "excludePinnedPosts":True,"shouldDownloadVideos":False,"shouldDownloadCovers":False,
+        "shouldDownloadAvatars":False,"maxFollowersPerProfile":0,"maxFollowingPerProfile":0,"commentsPerPost":0},
+        15*len(names))
+    grouped={}
+    for r in rows:
+        a=r.get("authorMeta")
+        if not isinstance(a,dict) or a.get("privateAccount") is True:
+            continue
+        name=a.get("name")
+        identity=stable_id(a.get("id"))
+        followers=count(a.get("fans"))
+        if not isinstance(name,str) or name.lower() not in names or not identity or followers is None:
+            continue
+        grouped.setdefault(name.lower(),[]).append((identity,followers,a,r))
+    out={}
+    for name,records in grouped.items():
+        if len({x[0] for x in records})!=1 or len({x[1] for x in records})!=1:
+            continue
+        identity,followers,a,_=records[0]
+        median,rate=latest_video_metrics([x[3] for x in records],id_key="id",date_key="createTimeISO",view_key="playCount",like_key="diggCount",comment_key="commentCount")
+        out[name]=Profile("tiktok",identity,name,a.get("nickName"),"https://www.tiktok.com/@"+name,followers,median,rate)
+    return out
