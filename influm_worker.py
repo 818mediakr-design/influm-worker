@@ -66,7 +66,16 @@ async def api(client, resource, **params):
         follow_redirects=False,
     )
     if response.status_code != 200:
-        raise CollectionError("youtube_api_http_" + str(response.status_code), response.status_code)
+        reason = "unknown"
+        try:
+            error = response.json().get("error", {})
+            candidates = [d.get("reason") for d in error.get("details", []) if isinstance(d, dict)]
+            candidates += [d.get("reason") for d in error.get("errors", []) if isinstance(d, dict)]
+            candidates += [error.get("status")]
+            reason = next((v for v in candidates if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", v)), "unknown")
+        except (ValueError, TypeError, AttributeError):
+            pass
+        raise CollectionError("youtube_api_http_" + str(response.status_code) + "_" + reason, response.status_code)
     return response.json()
 
 async def official(client, handle):
@@ -107,7 +116,9 @@ async def official(client, handle):
             from decimal import Decimal
             result["engagement"] = Decimal(sum(likes) + sum(comments)) / Decimal(sum(views))
         return result
-    except (CollectionError, httpx.HTTPError, ValueError, KeyError):
+    except (CollectionError, httpx.HTTPError, ValueError, KeyError) as exc:
+        reason = str(exc) if isinstance(exc, CollectionError) else type(exc).__name__
+        print(f"[INFLUM] official_video_metrics_unavailable reason={reason}", flush=True)
         return result
 
 async def public_metadata(client, url, handle):
@@ -241,8 +252,9 @@ async def main():
                     if YOUTUBE_API_KEY:
                         try:
                             result = await official(client, handle)
-                        except (CollectionError, httpx.HTTPError, ValueError, KeyError):
-                            print(f"[INFLUM] job={job['id']} official_api_unavailable", flush=True)
+                        except (CollectionError, httpx.HTTPError, ValueError, KeyError) as exc:
+                            reason = str(exc) if isinstance(exc, CollectionError) else type(exc).__name__
+                            print(f"[INFLUM] job={job['id']} official_api_unavailable reason={reason}", flush=True)
                     if result is None:
                         result = await public_metadata(client, job["source_url"], handle)
                     status = 200
