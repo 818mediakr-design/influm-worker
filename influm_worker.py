@@ -62,9 +62,9 @@ def verify_url(url, handle):
 async def api(client, resource, **params):
     response = await client.get(
         "https://youtube.googleapis.com/youtube/v3/" + resource,
-        params=params,
-        headers={"X-Goog-Api-Key": YOUTUBE_API_KEY.strip()},
+        params={**params, "key": YOUTUBE_API_KEY.strip()},
         follow_redirects=False,
+        auth=None,
     )
     if response.status_code != 200:
         reason = "unknown"
@@ -215,6 +215,10 @@ async def finish(conn, job, token, result=None, error=None, http_status=None):
         return complete
 
 async def main():
+    raw_key = YOUTUBE_API_KEY or ""
+    print(f"[INFLUM] youtube_key_starts_AIza={raw_key.startswith('AIza')} youtube_key_length={len(raw_key)}", flush=True)
+    if not raw_key.startswith("AIza") or len(raw_key) != 39 or not re.fullmatch(r"AIza[A-Za-z0-9_-]{35}", raw_key):
+        raise RuntimeError("YOUTUBE_API_KEY format invalid; check GitHub secret")
     validate_target()
     conn = await asyncpg.connect(DATABASE_URL, statement_cache_size=0, timeout=20, command_timeout=30)
     try:
