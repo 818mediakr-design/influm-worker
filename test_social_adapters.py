@@ -46,5 +46,37 @@ class PublicSourceTests(unittest.TestCase):
         self.assertIn((10,datetime(2024,1,1,tzinfo=timezone.utc)),entry["statements"][base["metricstatement"]]["metrics"])
         self.assertIn("pq:P7085 ?handle",wd_query("tiktok",["example"]))
 
+
+
+class ApifyAdapterTests(unittest.TestCase):
+    def test_latest_15_missing_and_zero(self):
+        from social_adapters import latest_video_metrics
+        from datetime import timedelta
+        rows=[{"id":str(i),"date":(datetime(2024,1,1,tzinfo=timezone.utc)+timedelta(days=i)).isoformat(),"views":100+i,"likes":0,"comments":0} for i in range(15)]
+        args=dict(id_key="id",date_key="date",view_key="views",like_key="likes",comment_key="comments")
+        self.assertEqual(latest_video_metrics(rows,**args),(107,0))
+        self.assertEqual(latest_video_metrics(rows[:14],**args),(None,None))
+        rows[0]["likes"]=-1
+        self.assertEqual(latest_video_metrics(rows,**args),(107,None))
+        rows[0]["views"]=None
+        self.assertEqual(latest_video_metrics(rows,**args),(None,None))
+    def test_tiktok_provider_identity(self):
+        import asyncio
+        import httpx
+        from social_adapters import apify_tiktok
+        async def run():
+            def handler(req):
+                self.assertEqual(req.url.host,"api.apify.com")
+                return httpx.Response(200,json=[
+                    {"id":"1","authorMeta":{"id":"1234","name":"example","fans":0},"playCount":0},
+                    {"id":"2","authorMeta":{"id":"4567","name":"unrequested","fans":10}}
+                ])
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                data=await apify_tiktok(client,"test-placeholder",["example"])
+            self.assertEqual(list(data),["example"])
+            self.assertEqual(data["example"].followers_count,0)
+            self.assertIsNone(data["example"].median_view_count)
+        asyncio.run(run())
+
 if __name__=="__main__":
     unittest.main()
