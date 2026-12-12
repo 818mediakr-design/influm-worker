@@ -7,7 +7,7 @@ on:
     paths:
       - 'influm_worker.py'
       - 'social_adapters.py'
-      - 'social_public_worker.py'
+      - 'social_metrics_worker.py'
       - 'test_social_adapters.py'
       - '.github/workflows/influm_worker.yml'
   schedule:
@@ -43,3 +43,29 @@ jobs:
           YOUTUBE_ANALYTICS_APPROVED: ${{ vars.YOUTUBE_ANALYTICS_APPROVED }}
         run: python influm_worker.py
 
+
+  run-social-metrics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install asyncpg==0.30.0 httpx==0.28.1
+      - name: Verify adapter and worker syntax
+        run: python -m py_compile social_adapters.py social_metrics_worker.py
+      - name: Verify parser tests
+        run: python -m unittest test_social_adapters.py
+      - name: Collect current social metrics
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          APIFY_API_TOKEN: ${{ secrets.APIFY_API_TOKEN }}
+        run: python social_metrics_worker.py
