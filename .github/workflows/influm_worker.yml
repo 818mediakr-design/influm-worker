@@ -8,6 +8,7 @@ on:
       - 'influm_worker.py'
       - 'social_adapters.py'
       - 'social_public_worker.py'
+      - 'test_social_adapters.py'
       - '.github/workflows/influm_worker.yml'
   schedule:
     - cron: '7,22,37,52 * * * *'
@@ -58,6 +59,8 @@ jobs:
           python-version: '3.11'
       - name: Install dependencies
         run: pip install asyncpg==0.30.0 httpx==0.28.1
+      - name: Verify public-source parsing and NULL handling
+        run: python -m unittest test_social_adapters.py
       - name: Collect licensed public social references
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
