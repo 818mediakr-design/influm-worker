@@ -1,0 +1,29 @@
+name: INFLUM V3.1 Worker
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 * * * *'
+
+jobs:
+  run-worker:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install asyncpg httpx
+
+      - name: Run INFLUM Worker
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python influm_worker.py
