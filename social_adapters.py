@@ -173,14 +173,22 @@ PREFIX pqv: <http://www.wikidata.org/prop/qualifier/value/>
 PREFIX pr: <http://www.wikidata.org/prop/reference/>
 PREFIX wikibase: <http://wikiba.se/ontology#>
 PREFIX prov: <http://www.w3.org/ns/prov#>
-SELECT ?item ?handle ?statement ?followers ?date ?precision ?refurl WHERE {{
+SELECT ?item ?handle ?statement ?metricstatement ?followers ?date ?precision ?refurl WHERE {{
  VALUES ?handle {{ {values} }}
  ?item p:{prop} ?statement .
  ?statement ps:{prop} ?handle ; wikibase:rank ?rank .
  FILTER(?rank != wikibase:DeprecatedRank)
  FILTER NOT EXISTS {{ ?statement pq:P582 ?end }}
  OPTIONAL {{
-  ?statement pq:P3744 ?followers ; pq:P585 ?date ; pqv:P585 ?dv ; prov:wasDerivedFrom ?ref .
+  {{
+    ?statement pq:P3744 ?followers ; pq:P585 ?date ; pqv:P585 ?dv ; prov:wasDerivedFrom ?ref .
+    BIND(?statement AS ?metricstatement)
+  }} UNION {{
+    ?item p:P8687 ?metricstatement .
+    ?metricstatement ps:P8687 ?followers ; pq:{prop} ?handle ; pq:P585 ?date ;
+      pqv:P585 ?dv ; prov:wasDerivedFrom ?ref ; wikibase:rank ?metricrank .
+    FILTER(?metricrank != wikibase:DeprecatedRank)
+  }}
   ?dv wikibase:timePrecision ?precision .
   ?ref pr:P854 ?refurl .
  }}
@@ -217,7 +225,11 @@ def parse_wikidata(platform, rows):
             stamp = datetime.fromisoformat(d.replace("Z","+00:00"))
             if stamp.tzinfo is None or stamp>datetime.now(timezone.utc):
                 continue
-            v["metrics"].add((int(f),stamp))
+            metric_stmt = binding(row,"metricstatement") or stmt
+            if not metric_stmt.startswith("http://www.wikidata.org/entity/statement/"):
+                continue
+            metric_entry = entry["statements"].setdefault(metric_stmt,{"qid":qid,"metrics":set()})
+            metric_entry["metrics"].add((int(f),stamp))
         except (ValueError,TypeError,AttributeError):
             continue
     return by_handle
