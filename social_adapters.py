@@ -114,7 +114,7 @@ TT_RESERVED = {"discover","explore","login","tag","music","video","share","searc
 
 def is_blocked_host(host):
     host = (host or "").lower().rstrip(".")
-    return any(host == d or host.endswith("." + d) for d in BLOCKED) or "naver." in host
+    return any(host == d or host.endswith("." + d) for d in BLOCKED) or any(label in {"naver","navercorp","pstatic"} for label in host.split("."))
 
 def public_profile_link(url):
     """Parse only explicit public profile URLs; never request or resolve them."""
@@ -238,3 +238,45 @@ async def wikidata_discover(client,platform,offset,limit):
     prop = WD_PROPERTIES[platform]
     query=f"SELECT DISTINCT ?item ?handle WHERE {{ ?item <http://www.wikidata.org/prop/direct/{prop}> ?handle . }} ORDER BY ?item ?handle LIMIT {int(limit)} OFFSET {int(offset)}"
     return await wikidata_query(client,query)
+
+
+def parse_authorized_profile_metadata(platform, username, document):
+    """Read an explicitly authorized JSON-LD ProfilePage payload; never fetch a profile.
+    Identity must match its declared canonical URL. Only an unambiguous FollowAction
+    interactionStatistic may populate followers; missing/abbreviated counts stay NULL.
+    The caller must retain the authorized source and actual observation timestamp.
+    """
+    if platform not in WD_PROPERTIES or not isinstance(document,dict):
+        raise ProviderError("invalid_profile_metadata")
+    url = document.get("url")
+    parsed = public_profile_link(url)
+    if not parsed or parsed[:2] != (platform,username.lower()):
+        raise ProviderError("identity_mismatch")
+    if document.get("@type") != "ProfilePage":
+        raise ProviderError("invalid_profile_metadata_type")
+    entity = document.get("mainEntity")
+    if not isinstance(entity,dict):
+        raise ProviderError("missing_profile_entity")
+    entity_url = entity.get("url")
+    if entity_url and public_profile_link(entity_url) != parsed:
+        raise ProviderError("identity_mismatch")
+    stats = entity.get("interactionStatistic",[])
+    if isinstance(stats,dict):
+        stats=[stats]
+    if not isinstance(stats,list):
+        stats=[]
+    observed=set()
+    for item in stats:
+        if not isinstance(item,dict):
+            continue
+        kind=item.get("interactionType")
+        if isinstance(kind,dict):
+            kind=kind.get("@type")
+        if kind not in ("FollowAction","https://schema.org/FollowAction","http://schema.org/FollowAction"):
+            continue
+        n=count(item.get("userInteractionCount"))
+        if n is not None:
+            observed.add(n)
+    return {"platform":platform,"username":parsed[1],"profile_url":parsed[2],
+            "followers_count":next(iter(observed)) if len(observed)==1 else None,
+            "median_view_count":None,"engagement_rate":None,"platform_user_id":None}
