@@ -8,11 +8,16 @@ on:
       - 'influm_worker.py'
       - '.github/workflows/influm_worker.yml'
   schedule:
-    - cron: '0 * * * *'
+    - cron: '7,22,37,52 * * * *'
+
+concurrency:
+  group: influm-collector
+  cancel-in-progress: false
 
 jobs:
   run-worker:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -32,4 +37,5 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          YOUTUBE_ANALYTICS_APPROVED: ${{ vars.YOUTUBE_ANALYTICS_APPROVED }}
         run: python influm_worker.py
