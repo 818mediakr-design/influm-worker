@@ -1,0 +1,175 @@
+"""Public-source social collection: verified Wikidata claims, no login bypass."""
+import asyncio
+import hashlib
+import os
+import uuid
+from datetime import datetime, timezone, timedelta
+import asyncpg
+import httpx
+from influm_worker import validate_target, DATABASE_URL
+from social_adapters import (ProviderError, public_profile_link, wikidata_query,
+    wd_query, parse_wikidata, wikidata_discover, binding)
+
+BATCH = 180
+CHUNK = 45
+DISCOVERY_PAGE = 180
+PLATFORMS = ("instagram", "tiktok")
+CLAIM = """
+WITH due AS (
+ SELECT id FROM influm_worker.collection_jobs
+ WHERE platform=$1 AND provider='wikidata_public'
+ AND ((status IN ('pending','retry','completed') AND next_run_at<=now())
+ OR (status='running' AND lease_until<now()))
+ ORDER BY (status='pending') DESC,priority DESC,next_run_at,id
+ LIMIT $2 FOR UPDATE SKIP LOCKED
+)
+UPDATE influm_worker.collection_jobs j
+SET status='running', attempts=attempts+1, lease_token=$3,
+lease_until=now()+interval '25 minutes',updated_at=now()
+FROM due WHERE j.id=due.id RETURNING j.*
+"""
+
+def url_for(platform,handle):
+    return "https://www.instagram.com/"+handle+"/" if platform=="instagram" else "https://www.tiktok.com/@"+handle
+
+async def retry(conn,job,token,reason,status=None,days=1,missing=False):
+    await conn.execute("""
+       UPDATE influm_worker.collection_jobs
+       SET status=CASE WHEN $6 AND attempts>=3 THEN 'blocked' ELSE 'retry' END,
+       last_error=$3,last_http_status=$4,lease_token=NULL,lease_until=NULL,
+       next_run_at=now()+$5*interval '1 day',updated_at=now()
+       WHERE id=$1 AND lease_token=$2 AND status='running'
+    """,job["id"],token,reason,status,days,missing)
+
+async def save(conn,job,token,entry):
+    platform=job["platform"]
+    name=job["profile_key"].lower()
+    url=url_for(platform,name)
+    if public_profile_link(url)!=(platform,name,url):
+        await retry(conn,job,token,"invalid_profile_reference",missing=True)
+        return False,False
+    # Multiple entity claims can refer to the same handle. Never merge the entities.
+    all_metrics=set()
+    async with conn.transaction():
+        owned=await conn.fetchval("SELECT id FROM influm_worker.collection_jobs WHERE id=$1 AND lease_token=$2 AND status='running' FOR UPDATE",job["id"],token)
+        if owned is None:
+            raise RuntimeError("lease lost")
+        for stmt,v in entry["statements"].items():
+            pair=next(iter(v["metrics"])) if len(v["metrics"])==1 and len(entry["items"])==1 else (None,None)
+            if pair[0] is not None:
+                all_metrics.add(pair)
+            await conn.execute("""
+             INSERT INTO influm_worker.social_source_observations
+             (platform,username,source_item,statement_id,followers_count,followers_observed_at,collected_at)
+             VALUES ($1,$2,$3,$4,$5,$6,now())
+             ON CONFLICT(platform,username,statement_id) DO UPDATE SET
+                followers_count=EXCLUDED.followers_count,followers_observed_at=EXCLUDED.followers_observed_at,collected_at=now()
+            """,platform,name,v["qid"],stmt,pair[0],pair[1])
+        recent=[x for x in all_metrics if x[1]>=datetime.now(timezone.utc)-timedelta(days=30)]
+        latest=max((x[1] for x in recent),default=None)
+        latest_counts={x[0] for x in recent if x[1]==latest}
+        count=next(iter(latest_counts)) if len(latest_counts)==1 else None
+        canonical="inf_"+hashlib.sha256((platform+":"+name).encode()).hexdigest()[:20]
+        existing=await conn.fetchrow("SELECT username,platform_user_id FROM influm_worker.profiles_v31 WHERE platform=$1 AND lower(username)=$2 ORDER BY collected_at DESC LIMIT 1",platform,name)
+        if existing is None:
+            await conn.execute("""
+                INSERT INTO influm_worker.profiles_v31
+                 (canonical_id,platform,platform_user_id,username,profile_url,followers_count,median_view_count,
+                  engagement_rate,fake_penalty,momentum_30d,collected_at)
+                VALUES ($1,$2,NULL,$3,$4,$5,NULL,NULL,NULL,NULL,now())
+                ON CONFLICT(platform,username) DO NOTHING
+            """,canonical,platform,name,url,count)
+        elif existing["platform_user_id"] is None and existing["username"]==name:
+            # Only refresh public-source-only identities; never erase official observations.
+            await conn.execute("""
+                UPDATE influm_worker.profiles_v31 SET followers_count=$3,collected_at=now()
+                WHERE platform=$1 AND username=$2 AND platform_user_id IS NULL
+                  AND median_view_count IS NULL AND engagement_rate IS NULL
+            """,platform,name,count)
+        await conn.execute("""
+            UPDATE influm_worker.collection_jobs
+            SET status='completed',last_error=$3,last_http_status=200,lease_token=NULL,lease_until=NULL,
+            next_run_at=now()+interval '7 days',updated_at=now()
+            WHERE id=$1 AND lease_token=$2
+        """,job["id"],token,None if count is not None else "public_identity_only_metrics_unavailable")
+    return True,count is not None
+
+async def discover(conn,client,platform):
+    offset=await conn.fetchval("SELECT next_offset FROM influm_worker.social_discovery_cursor WHERE platform=$1",platform) or 0
+    rows=await wikidata_discover(client,platform,offset,DISCOVERY_PAGE)
+    added=0
+    async with conn.transaction():
+        for row in rows:
+            h=binding(row,"handle")
+            if not isinstance(h,str):
+                continue
+            # Exact case is preserved for WDQS matching in the next verification.
+            # Canonical queue keys are lowercase; skip case variants rather than guess.
+            if h!=h.lower():
+                continue
+            url=url_for(platform,h)
+            if public_profile_link(url)!=(platform,h,url):
+                continue
+            item=await conn.fetchval("""
+                INSERT INTO influm_worker.collection_jobs(platform,profile_key,source_url,provider,priority)
+                VALUES ($1,$2,$3,'wikidata_public',30)
+                ON CONFLICT(platform,profile_key,provider) DO NOTHING RETURNING id
+            """,platform,h,url)
+            added+=int(item is not None)
+        await conn.execute("""
+            INSERT INTO influm_worker.social_discovery_cursor(platform,next_offset,updated_at)
+            VALUES ($1,$2,now()) ON CONFLICT(platform) DO UPDATE SET next_offset=EXCLUDED.next_offset,updated_at=now()
+        """,platform,offset+len(rows) if len(rows)==DISCOVERY_PAGE else 0)
+    print(f"[SOCIAL] platform={platform} discovery_rows={len(rows)} added={added}",flush=True)
+
+async def collect_platform(conn,client,platform):
+    token=uuid.uuid4()
+    jobs=await conn.fetch(CLAIM,platform,BATCH,token)
+    print(f"[SOCIAL] platform={platform} claimed={len(jobs)}",flush=True)
+    verified=metrics=missing=0
+    for i in range(0,len(jobs),CHUNK):
+        chunk=jobs[i:i+CHUNK]
+        handles=[j["profile_key"] for j in chunk]
+        try:
+            rows=await wikidata_query(client,wd_query(platform,handles))
+            observations=parse_wikidata(platform,rows)
+        except ProviderError as exc:
+            for j in jobs[i:]:
+                await retry(conn,j,token,str(exc),exc.status,days=1)
+            print(f"[SOCIAL] platform={platform} source_error={exc}",flush=True)
+            return False
+        for j in chunk:
+            entry=observations.get(j["profile_key"].lower())
+            if not entry:
+                missing+=1
+                await retry(conn,j,token,"wikidata_claim_not_found",200,missing=True)
+                continue
+            ok,has_count=await save(conn,j,token,entry)
+            verified+=int(ok); metrics+=int(has_count)
+        await asyncio.sleep(1)
+    print(f"[SOCIAL] platform={platform} verified={verified} fresh_follower_counts={metrics} unresolved={missing}",flush=True)
+    total=await conn.fetchval("SELECT count(DISTINCT username) FROM influm_worker.social_source_observations WHERE platform=$1",platform)
+    # Once 100 verified identities are present, replenish the queue from Wikidata.
+    pending=await conn.fetchval("SELECT count(*) FROM influm_worker.collection_jobs WHERE platform=$1 AND provider='wikidata_public' AND status='pending'",platform)
+    if total>=100 and pending<BATCH:
+        try:
+            await discover(conn,client,platform)
+        except ProviderError as exc:
+            print(f"[SOCIAL] platform={platform} discovery_error={exc}",flush=True)
+    return True
+
+async def main():
+    validate_target()
+    conn=await asyncpg.connect(DATABASE_URL,statement_cache_size=0,timeout=20,command_timeout=30)
+    try:
+        async with httpx.AsyncClient(timeout=50,follow_redirects=False) as client:
+            results=[]
+            for platform in PLATFORMS:
+                results.append(await collect_platform(conn,client,platform))
+            if not all(results):
+                raise RuntimeError("Public source collection incomplete; inspect safe source error")
+    finally:
+        await conn.close()
+
+if __name__=="__main__":
+    asyncio.run(main())
