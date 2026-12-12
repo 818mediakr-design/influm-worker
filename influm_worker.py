@@ -14,7 +14,10 @@ import httpx
 DATABASE_URL = os.environ.get("DATABASE_URL")
 YOUTUBE_API_KEY = os.environ.get("YOUTUBE_API_KEY")
 EXPECTED_PROJECT = "aiseadvdcyzvbiqsfxzu"
-BATCH_SIZE = 10
+BATCH_SIZE = 25
+ANALYTICS_APPROVED = os.environ.get("YOUTUBE_ANALYTICS_APPROVED", "").lower() == "true"
+DISCOVERY_LIMIT = 5
+DISCOVERY_FANOUT = 25
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
 HANDLE = re.compile(r"@[A-Za-z0-9._-]{1,100}")
 YT_HOSTS = {"www.youtube.com", "youtube.com", "m.youtube.com"}
@@ -80,7 +83,8 @@ async def api(client, resource, **params):
     return response.json()
 
 async def official(client, handle):
-    data = await api(client, "channels", part="snippet,statistics,contentDetails", forHandle=handle)
+    selector = {"id": handle} if CHANNEL_ID.fullmatch(handle) else {"forHandle": handle}
+    data = await api(client, "channels", part="snippet,statistics,contentDetails", **selector)
     items = data.get("items", [])
     if len(items) != 1 or not CHANNEL_ID.fullmatch(items[0].get("id", "")):
         raise CollectionError("youtube_channel_not_verified")
@@ -94,6 +98,10 @@ async def official(client, handle):
         "engagement": None,
         "source": "youtube_data_api",
     }
+    if CHANNEL_ID.fullmatch(handle) and ch["id"] != handle:
+        raise CollectionError("youtube_channel_id_mismatch")
+    if not ANALYTICS_APPROVED:
+        return result
     playlist = ch.get("contentDetails", {}).get("relatedPlaylists", {}).get("uploads")
     if not playlist:
         return result
@@ -164,14 +172,16 @@ CLAIM = """
 WITH due AS (
     SELECT id FROM influm_worker.collection_jobs
     WHERE platform = 'youtube' AND provider = 'direct'
-      AND ((status IN ('pending','retry') AND next_run_at <= now())
+      AND (((status IN ('pending','retry') AND next_run_at <= now())
+             AND ($3 OR last_error IS DISTINCT FROM 'analytics_approval_pending'))
+           OR ($3 AND status='completed' AND next_run_at <= now())
            OR (status = 'running' AND lease_until < now()))
     ORDER BY priority DESC, id
     LIMIT $1 FOR UPDATE SKIP LOCKED
 )
 UPDATE influm_worker.collection_jobs j
 SET status='running', attempts=attempts+1, lease_token=$2,
-    lease_until=now()+interval '15 minutes', updated_at=now()
+    lease_until=now()+interval '30 minutes', updated_at=now()
 FROM due WHERE j.id=due.id
 RETURNING j.*
 """
@@ -187,7 +197,14 @@ async def finish(conn, job, token, result=None, error=None, http_status=None):
         if result is not None:
             cid = result["id"]
             canonical = "inf_" + hashlib.sha256(("youtube:" + cid).encode()).hexdigest()[:20]
-            await conn.execute("""
+            existing_username = await conn.fetchval(
+                "SELECT username FROM influm_worker.profiles_v31 WHERE platform='youtube' AND platform_user_id=$1 ORDER BY collected_at DESC LIMIT 1", cid)
+            username = existing_username or job["profile_key"].lower()
+            if not ANALYTICS_APPROVED and existing_username:
+                # Do not overwrite earlier approved/test-derived metrics with a raw-only observation.
+                pass
+            else:
+                await conn.execute("""
                 INSERT INTO influm_worker.profiles_v31
                     (canonical_id,platform,platform_user_id,username,display_name,profile_url,
                      followers_count,median_view_count,engagement_rate,fake_penalty,momentum_30d,collected_at)
@@ -199,11 +216,12 @@ async def finish(conn, job, token, result=None, error=None, http_status=None):
                     engagement_rate=EXCLUDED.engagement_rate, collected_at=EXCLUDED.collected_at
                 WHERE influm_worker.profiles_v31.platform_user_id IS NULL
                    OR influm_worker.profiles_v31.platform_user_id=EXCLUDED.platform_user_id
-                """, canonical, cid, job["profile_key"].lower(), result["name"],
+                """, canonical, cid, username, result["name"],
                 "https://www.youtube.com/channel/" + cid,
                 result["followers"], result["median"], result["engagement"])
-            if not await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.profiles_v31 WHERE platform='youtube' AND username=$1 AND platform_user_id=$2)", job["profile_key"].lower(), cid):
+            if not await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.profiles_v31 WHERE platform='youtube' AND username=$1 AND platform_user_id=$2)", username, cid):
                 raise RuntimeError("profile identity conflict")
+        raw_only = result is not None and not ANALYTICS_APPROVED
         await conn.execute("""
             UPDATE influm_worker.collection_jobs
             SET status=$3, lease_token=NULL, lease_until=NULL, last_http_status=$4,
@@ -211,8 +229,44 @@ async def finish(conn, job, token, result=None, error=None, http_status=None):
                 next_run_at=now()+CASE WHEN $3='completed' THEN interval '24 hours' ELSE interval '1 hour' END
             WHERE id=$1 AND lease_token=$2
             """, job["id"], token, "completed" if complete else "retry",
-            http_status, None if complete else (error or "required_metrics_missing"))
+            http_status, None if complete else ("analytics_approval_pending" if raw_only else (error or "required_metrics_missing")))
         return complete
+
+async def discover(conn, client, cid):
+    source = "https://www.youtube.com/channel/" + cid
+    depth = await conn.fetchval("""
+        SELECT min(depth) FROM influm_worker.discovery_edges
+        WHERE target_url=$1 AND relation_type='channel_reference'
+        """, source)
+    depth = depth if depth is not None else 0
+    if depth >= 3:
+        return 0
+    data = await api(client, "channelSections", part="contentDetails", channelId=cid)
+    targets = set()
+    for item in data.get("items", []):
+        for target in item.get("contentDetails", {}).get("channels", []):
+            if isinstance(target, str) and CHANNEL_ID.fullmatch(target) and target != cid:
+                targets.add(target)
+    added = 0
+    async with conn.transaction():
+        for target in sorted(targets)[:DISCOVERY_FANOUT]:
+            url = "https://www.youtube.com/channel/" + target
+            await conn.execute("""
+                INSERT INTO influm_worker.discovery_edges
+                    (source_url,target_url,source_platform,target_platform,relation_type,depth)
+                VALUES ($1,$2,'youtube','youtube','channel_reference',$3)
+                ON CONFLICT DO NOTHING
+                """, source, url, depth + 1)
+            row = await conn.fetchval("""
+                INSERT INTO influm_worker.collection_jobs
+                    (platform,profile_key,source_url,provider,priority)
+                SELECT 'youtube',$1,$2,'direct',40
+                WHERE NOT EXISTS (SELECT 1 FROM influm_worker.profiles_v31
+                    WHERE platform='youtube' AND platform_user_id=$1)
+                ON CONFLICT (platform,profile_key,provider) DO NOTHING RETURNING id
+                """, target, url)
+            added += int(row is not None)
+    return added
 
 async def main():
     raw_key = YOUTUBE_API_KEY or ""
@@ -238,42 +292,47 @@ async def main():
         if diagnostics["queue_rls_active"] and diagnostics["visible_jobs"] == 0:
             raise RuntimeError("queue RLS active and no visible jobs; verify worker role policies")
         token = uuid.uuid4()
-        jobs = await conn.fetch(CLAIM, BATCH_SIZE, token)
+        jobs = await conn.fetch(CLAIM, BATCH_SIZE, token, ANALYTICS_APPROVED)
         print(f"[INFLUM] claimed={len(jobs)} batch_size={BATCH_SIZE}", flush=True)
         if not jobs:
-            if diagnostics["due_jobs"] or diagnostics["visible_jobs"] == 0:
+            if diagnostics["visible_jobs"] == 0:
                 raise RuntimeError("no visible jobs claimed; verify target and worker role")
             return
-        stored = complete = failed = 0
+        stored = complete = failed = discovered = discovery_calls = 0
+        print(f"[INFLUM] analytics_approved={ANALYTICS_APPROVED}", flush=True)
         async with httpx.AsyncClient(timeout=20, headers={"User-Agent": "INFLUM-Worker/3.1", "Accept-Language": "en-US,en;q=0.9"}) as client:
             for job in jobs:
                 result = None
                 status = None
                 try:
                     handle = job["profile_key"]
-                    if not HANDLE.fullmatch(handle):
+                    if CHANNEL_ID.fullmatch(handle):
+                        if job["source_url"] != "https://www.youtube.com/channel/" + handle:
+                            raise CollectionError("invalid_channel_url")
+                    elif HANDLE.fullmatch(handle):
+                        verify_url(job["source_url"], handle)
+                    else:
                         raise CollectionError("invalid_handle")
-                    verify_url(job["source_url"], handle)
-                    if YOUTUBE_API_KEY:
-                        try:
-                            result = await official(client, handle)
-                        except (CollectionError, httpx.HTTPError, ValueError, KeyError) as exc:
-                            reason = str(exc) if isinstance(exc, CollectionError) else type(exc).__name__
-                            print(f"[INFLUM] job={job['id']} official_api_unavailable reason={reason}", flush=True)
-                    if result is None:
-                        result = await public_metadata(client, job["source_url"], handle)
+                    result = await official(client, handle)
                     status = 200
                     full = await finish(conn, job, token, result=result, http_status=status)
                     stored += 1
                     complete += int(full)
+                    if discovery_calls < DISCOVERY_LIMIT:
+                        discovery_calls += 1
+                        try:
+                            discovered += await discover(conn, client, result["id"])
+                        except (CollectionError, httpx.HTTPError, ValueError, KeyError) as exc:
+                            reason = str(exc) if isinstance(exc, CollectionError) else type(exc).__name__
+                            print(f"[INFLUM] discovery_unavailable reason={reason}", flush=True)
                     print(f"[INFLUM] job={job['id']} source={result['source']} stored=true complete={full} followers={result['followers']} median={result['median']} engagement_present={result['engagement'] is not None}", flush=True)
                 except (CollectionError, httpx.HTTPError, ValueError, KeyError) as exc:
                     code = str(exc) if isinstance(exc, CollectionError) else type(exc).__name__
                     await finish(conn, job, token, error=code, http_status=getattr(exc, "status", None))
                     failed += 1
                     print(f"[INFLUM] job={job['id']} retry={code}", flush=True)
-        print(f"[INFLUM] claimed={len(jobs)} stored={stored} score_ready={complete} failed={failed}", flush=True)
-        if stored != len(jobs) or complete != len(jobs):
+        print(f"[INFLUM] claimed={len(jobs)} stored={stored} score_ready={complete} failed={failed} discovered={discovered}", flush=True)
+        if stored != len(jobs) or (ANALYTICS_APPROVED and complete != len(jobs)):
             raise RuntimeError("collection incomplete; inspect per-job results; missing metrics remain NULL")
     finally:
         await conn.close()
