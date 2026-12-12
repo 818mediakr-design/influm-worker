@@ -61,8 +61,9 @@ def verify_url(url, handle):
 
 async def api(client, resource, **params):
     response = await client.get(
-        "https://www.googleapis.com/youtube/v3/" + resource,
-        params={**params, "key": YOUTUBE_API_KEY},
+        "https://youtube.googleapis.com/youtube/v3/" + resource,
+        params=params,
+        headers={"X-Goog-Api-Key": YOUTUBE_API_KEY.strip()},
         follow_redirects=False,
     )
     if response.status_code != 200:
