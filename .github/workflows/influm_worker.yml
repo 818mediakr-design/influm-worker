@@ -39,7 +39,7 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-          YOUTUBE_ANALYTICS_APPROVED: ${{ vars.YOUTUBE_ANALYTICS_APPROVED }}
+          YOUTUBE_ANALYTICS_APPROVED: 'false' # Keep disabled until actual platform approval is verified
         run: python influm_worker.py
 
   run-public-social:
