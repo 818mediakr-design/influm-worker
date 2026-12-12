@@ -291,7 +291,7 @@ async def enqueue_social_links(conn,result):
                 """,source,url,platform)
             row=await conn.fetchval("""
                 INSERT INTO influm_worker.collection_jobs(platform,profile_key,source_url,provider,priority)
-                VALUES ($1,$2,$3,'wikidata_public',60)
+                VALUES ($1,$2,$3,'apify_metrics',60)
                 ON CONFLICT(platform,profile_key,provider) DO NOTHING RETURNING id
                 """,platform,handle,url)
             added+=int(row is not None)
