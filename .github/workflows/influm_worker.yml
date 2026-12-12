@@ -2,6 +2,11 @@ name: INFLUM V3.1 Worker
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'influm_worker.py'
+      - '.github/workflows/influm_worker.yml'
   schedule:
     - cron: '0 * * * *'
 
@@ -26,4 +31,5 @@ jobs:
       - name: Run INFLUM Worker
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
         run: python influm_worker.py
