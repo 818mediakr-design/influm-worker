@@ -219,8 +219,8 @@ async def main():
         print("[INFLUM] target=" + EXPECTED_PROJECT + " " + json.dumps(dict(diagnostics)), flush=True)
         if not all(diagnostics[k] for k in ("can_update", "can_insert", "can_upsert")):
             raise RuntimeError("database worker write privileges missing")
-        if diagnostics["queue_rls_active"]:
-            raise RuntimeError("queue RLS active for worker login; verify restricted worker role policies")
+        if diagnostics["queue_rls_active"] and diagnostics["visible_jobs"] == 0:
+            raise RuntimeError("queue RLS active and no visible jobs; verify worker role policies")
         token = uuid.uuid4()
         jobs = await conn.fetch(CLAIM, BATCH_SIZE, token)
         print(f"[INFLUM] claimed={len(jobs)} batch_size={BATCH_SIZE}", flush=True)
