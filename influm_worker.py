@@ -172,11 +172,10 @@ CLAIM = """
 WITH due AS (
     SELECT id FROM influm_worker.collection_jobs
     WHERE platform = 'youtube' AND provider = 'direct'
-      AND (((status IN ('pending','retry') AND next_run_at <= now())
-             AND ($3 OR last_error IS DISTINCT FROM 'analytics_approval_pending'))
-           OR ($3 AND status='completed' AND next_run_at <= now())
+      AND ((status IN ('pending','retry','completed') AND next_run_at <= now())
+           OR ($3 AND status='retry' AND last_error='analytics_approval_pending')
            OR (status = 'running' AND lease_until < now()))
-    ORDER BY priority DESC, id
+    ORDER BY (status='pending') DESC, next_run_at, priority DESC, id
     LIMIT $1 FOR UPDATE SKIP LOCKED
 )
 UPDATE influm_worker.collection_jobs j
@@ -196,6 +195,14 @@ async def finish(conn, job, token, result=None, error=None, http_status=None):
         complete = result is not None and all(result[k] is not None for k in ("followers", "median", "engagement"))
         if result is not None:
             cid = result["id"]
+            await conn.execute("""
+                INSERT INTO public.influm_youtube_subscriber_observations
+                    (channel_id,display_name,subscriber_count,observed_at)
+                VALUES ($1,$2,$3,now())
+                ON CONFLICT(channel_id) DO UPDATE SET
+                    display_name=EXCLUDED.display_name,
+                    subscriber_count=EXCLUDED.subscriber_count,observed_at=EXCLUDED.observed_at
+                """, cid, result["name"], result["followers"])
             canonical = "inf_" + hashlib.sha256(("youtube:" + cid).encode()).hexdigest()[:20]
             existing_username = await conn.fetchval(
                 "SELECT username FROM influm_worker.profiles_v31 WHERE platform='youtube' AND platform_user_id=$1 ORDER BY collected_at DESC LIMIT 1", cid)
@@ -226,7 +233,7 @@ async def finish(conn, job, token, result=None, error=None, http_status=None):
             UPDATE influm_worker.collection_jobs
             SET status=$3, lease_token=NULL, lease_until=NULL, last_http_status=$4,
                 last_error=$5, updated_at=now(),
-                next_run_at=now()+CASE WHEN $3='completed' THEN interval '24 hours' ELSE interval '1 hour' END
+                next_run_at=now()+CASE WHEN $3='completed' OR $5='analytics_approval_pending' THEN interval '24 hours' ELSE interval '1 hour' END
             WHERE id=$1 AND lease_token=$2
             """, job["id"], token, "completed" if complete else "retry",
             http_status, None if complete else ("analytics_approval_pending" if raw_only else (error or "required_metrics_missing")))
