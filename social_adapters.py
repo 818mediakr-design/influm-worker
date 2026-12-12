@@ -98,3 +98,131 @@ async def tiktok_authorized_user(client, username, *, access_token):
         raise ProviderError("identity_mismatch")
     return Profile("tiktok", identity, verified.lower(), user.get("display_name"),
                    "https://www.tiktok.com/@" + verified, count(user.get("follower_count")))
+
+
+# Unauthenticated, licensed public-source discovery. No direct Instagram/TikTok scraping.
+import json
+from urllib.parse import urlsplit, unquote
+from datetime import datetime, timezone, timedelta
+
+WD_PROPERTIES = {"instagram": "P2003", "tiktok": "P7085"}
+WD_ENDPOINT = "https://query.wikidata.org/sparql"
+WD_AGENT = "INFLUM-PublicCatalog/1.0 (https://influm.app/; https://github.com/818mediakr-design/influm-worker)"
+BLOCKED = ("naver.com", "naver.me", "navercorp.com", "pstatic.net", "naver.net")
+IG_RESERVED = {"p","reel","reels","stories","explore","accounts","direct","about","developer","legal"}
+TT_RESERVED = {"discover","explore","login","tag","music","video","share","search","about"}
+
+def is_blocked_host(host):
+    host = (host or "").lower().rstrip(".")
+    return any(host == d or host.endswith("." + d) for d in BLOCKED) or "naver." in host
+
+def public_profile_link(url):
+    """Parse only explicit public profile URLs; never request or resolve them."""
+    try:
+        u = urlsplit(url)
+        host = (u.hostname or "").lower()
+        if u.scheme != "https" or u.username or u.password or u.port not in (None,443) or is_blocked_host(host):
+            return None
+        path = unquote(u.path).strip("/")
+        if host in ("instagram.com","www.instagram.com") and IG_NAME.fullmatch(path) and path.lower() not in IG_RESERVED:
+            return "instagram", path.lower(), "https://www.instagram.com/" + path.lower() + "/"
+        if host in ("tiktok.com","www.tiktok.com") and path.startswith("@") and TT_NAME.fullmatch(path[1:]) and path[1:].lower() not in TT_RESERVED:
+            return "tiktok", path[1:].lower(), "https://www.tiktok.com/@" + path[1:].lower()
+    except (ValueError, TypeError):
+        pass
+    return None
+
+def links_from_public_text(text):
+    """Extract explicit links from authorized YouTube descriptions or supplied bio HTML.
+    Linktree pages themselves are not fetched without source permission.
+    """
+    if not isinstance(text,str):
+        return []
+    found = set()
+    for url in re.findall(r'https://[^\s<>"\x27]+',text):
+        value = public_profile_link(url.rstrip(").,;]"))
+        if value:
+            found.add(value)
+    return sorted(found)
+
+async def wikidata_query(client, query):
+    try:
+        response = await client.get(WD_ENDPOINT, params={"query":query,"format":"json"},
+            headers={"User-Agent":WD_AGENT,"Accept":"application/sparql-results+json"},
+            timeout=50,follow_redirects=False)
+    except httpx.HTTPError as exc:
+        raise ProviderError(type(exc).__name__) from None
+    if response.status_code != 200:
+        raise ProviderError("wikidata_http_"+str(response.status_code),response.status_code)
+    try:
+        rows = response.json()["results"]["bindings"]
+        if not isinstance(rows,list):
+            raise ValueError()
+        return rows
+    except (ValueError, KeyError, TypeError):
+        raise ProviderError("wikidata_invalid_response") from None
+
+def wd_query(platform, handles):
+    prop = WD_PROPERTIES[platform]
+    values = " ".join(json.dumps(h,ensure_ascii=True) for h in handles)
+    return f"""
+PREFIX p: <http://www.wikidata.org/prop/>
+PREFIX ps: <http://www.wikidata.org/prop/statement/>
+PREFIX pq: <http://www.wikidata.org/prop/qualifier/>
+PREFIX pqv: <http://www.wikidata.org/prop/qualifier/value/>
+PREFIX pr: <http://www.wikidata.org/prop/reference/>
+PREFIX wikibase: <http://wikiba.se/ontology#>
+PREFIX prov: <http://www.w3.org/ns/prov#>
+SELECT ?item ?handle ?statement ?followers ?date ?precision ?refurl WHERE {{
+ VALUES ?handle {{ {values} }}
+ ?item p:{prop} ?statement .
+ ?statement ps:{prop} ?handle ; wikibase:rank ?rank .
+ FILTER(?rank != wikibase:DeprecatedRank)
+ FILTER NOT EXISTS {{ ?statement pq:P582 ?end }}
+ OPTIONAL {{
+  ?statement pq:P3744 ?followers ; pq:P585 ?date ; pqv:P585 ?dv ; prov:wasDerivedFrom ?ref .
+  ?dv wikibase:timePrecision ?precision .
+  ?ref pr:P854 ?refurl .
+ }}
+}}"""
+
+def binding(row,key):
+    return row.get(key,{}).get("value")
+
+def parse_wikidata(platform, rows):
+    by_handle = {}
+    for row in rows:
+        raw = binding(row,"handle")
+        if not isinstance(raw,str):
+            continue
+        handle = raw.lower()
+        url = "https://www.instagram.com/"+handle+"/" if platform=="instagram" else "https://www.tiktok.com/@"+handle
+        if public_profile_link(url) != (platform,handle,url):
+            continue
+        item = binding(row,"item") or ""
+        stmt = binding(row,"statement") or ""
+        qid = item.rsplit("/",1)[-1]
+        if not re.fullmatch(r"Q[0-9]+",qid) or not stmt.startswith("http://www.wikidata.org/entity/statement/"):
+            continue
+        entry = by_handle.setdefault(handle,{"items":set(),"statements":{}})
+        entry["items"].add(qid)
+        v = entry["statements"].setdefault(stmt,{"qid":qid,"metrics":set()})
+        f, d, precision, ref = (binding(row,k) for k in ("followers","date","precision","refurl"))
+        try:
+            u = urlsplit(ref or "")
+            if u.scheme!="https" or not u.hostname or is_blocked_host(u.hostname) or u.username or u.password:
+                continue
+            if not isinstance(f,str) or not re.fullmatch(r"[0-9]{1,18}",f) or int(precision or 0)<11:
+                continue
+            stamp = datetime.fromisoformat(d.replace("Z","+00:00"))
+            if stamp.tzinfo is None or stamp>datetime.now(timezone.utc):
+                continue
+            v["metrics"].add((int(f),stamp))
+        except (ValueError,TypeError,AttributeError):
+            continue
+    return by_handle
+
+async def wikidata_discover(client,platform,offset,limit):
+    prop = WD_PROPERTIES[platform]
+    query=f"SELECT DISTINCT ?item ?handle WHERE {{ ?item <http://www.wikidata.org/prop/direct/{prop}> ?handle . }} ORDER BY ?item ?handle LIMIT {int(limit)} OFFSET {int(offset)}"
+    return await wikidata_query(client,query)
