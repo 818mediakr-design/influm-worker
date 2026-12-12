@@ -10,9 +10,9 @@ from influm_worker import validate_target, DATABASE_URL
 from social_adapters import (ProviderError, public_profile_link, wikidata_query,
     wd_query, parse_wikidata, wikidata_discover, binding)
 
-BATCH = 180
-CHUNK = 45
-DISCOVERY_PAGE = 180
+BATCH = 60
+CHUNK = 30
+DISCOVERY_PAGE = 90
 PLATFORMS = ("instagram", "tiktok")
 CLAIM = """
 WITH due AS (
@@ -146,7 +146,7 @@ async def collect_platform(conn,client,platform):
                 continue
             ok,has_count=await save(conn,j,token,entry)
             verified+=int(ok); metrics+=int(has_count)
-        await asyncio.sleep(1)
+        await asyncio.sleep(5)
     print(f"[SOCIAL] platform={platform} verified={verified} fresh_follower_counts={metrics} unresolved={missing}",flush=True)
     total=await conn.fetchval("SELECT count(DISTINCT username) FROM influm_worker.social_source_observations WHERE platform=$1",platform)
     # Once 100 verified identities are present, replenish the queue from Wikidata.
