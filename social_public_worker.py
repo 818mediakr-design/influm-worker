@@ -162,12 +162,18 @@ async def main():
     validate_target()
     conn=await asyncpg.connect(DATABASE_URL,statement_cache_size=0,timeout=20,command_timeout=30)
     try:
+        cooldown=await conn.fetchval("""
+            SELECT max(next_run_at) FROM influm_worker.collection_jobs
+            WHERE provider='wikidata_public' AND status='retry'
+              AND last_error='wikidata_http_429' AND next_run_at>now()
+        """)
+        if cooldown is not None:
+            print(f"[SOCIAL] shared_source_cooldown_until={cooldown.isoformat()}",flush=True)
+            return
         async with httpx.AsyncClient(timeout=50,follow_redirects=False) as client:
-            results=[]
             for platform in PLATFORMS:
-                results.append(await collect_platform(conn,client,platform))
-            if not all(results):
-                raise RuntimeError("Public source collection incomplete; inspect safe source error")
+                if not await collect_platform(conn,client,platform):
+                    raise RuntimeError("Public source collection incomplete; stop further source requests")
     finally:
         await conn.close()
 
