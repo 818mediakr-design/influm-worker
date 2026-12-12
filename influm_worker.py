@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlsplit
 
 import asyncpg
 import httpx
+from social_adapters import links_from_public_text
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 YOUTUBE_API_KEY = os.environ.get("YOUTUBE_API_KEY")
@@ -97,6 +98,7 @@ async def official(client, handle):
         "median": None,
         "engagement": None,
         "source": "youtube_data_api",
+        "discovery_links": links_from_public_text(ch.get("snippet", {}).get("description")),
     }
     if CHANNEL_ID.fullmatch(handle) and ch["id"] != handle:
         raise CollectionError("youtube_channel_id_mismatch")
@@ -275,6 +277,26 @@ async def discover(conn, client, cid):
             added += int(row is not None)
     return added
 
+async def enqueue_social_links(conn,result):
+    # A URL in a description is a discovery lead, not proof of common ownership.
+    source = "https://www.youtube.com/channel/" + result["id"]
+    added = 0
+    async with conn.transaction():
+        for platform,handle,url in result.get("discovery_links",[])[:20]:
+            await conn.execute("""
+                INSERT INTO influm_worker.discovery_edges
+                    (source_url,target_url,source_platform,target_platform,relation_type,depth)
+                VALUES ($1,$2,'youtube',$3,'profile_link',1)
+                ON CONFLICT DO NOTHING
+                """,source,url,platform)
+            row=await conn.fetchval("""
+                INSERT INTO influm_worker.collection_jobs(platform,profile_key,source_url,provider,priority)
+                VALUES ($1,$2,$3,'wikidata_public',60)
+                ON CONFLICT(platform,profile_key,provider) DO NOTHING RETURNING id
+                """,platform,handle,url)
+            added+=int(row is not None)
+    return added
+
 async def main():
     raw_key = YOUTUBE_API_KEY or ""
     print(f"[INFLUM] youtube_key_starts_AIza={raw_key.startswith('AIza')} youtube_key_length={len(raw_key)}", flush=True)
@@ -325,6 +347,9 @@ async def main():
                     full = await finish(conn, job, token, result=result, http_status=status)
                     stored += 1
                     complete += int(full)
+                    added_social = await enqueue_social_links(conn,result)
+                    if added_social:
+                        print(f"[INFLUM] job={job['id']} social_candidates_added={added_social}",flush=True)
                     if discovery_calls < DISCOVERY_LIMIT:
                         discovery_calls += 1
                         try:
