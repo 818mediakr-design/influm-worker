@@ -47,7 +47,34 @@ async def request_json(client, url, *, token, params):
     except httpx.HTTPError as exc:
         raise ProviderError(type(exc).__name__) from None
     if r.status_code != 200:
+        if url.startswith("https://graph.facebook.com/"):
+            try:
+                code=r.json().get("error",{}).get("code")
+                if code in (4,17,32,613,80004,80005):
+                    raise ProviderError("meta_rate_limit_"+str(code),429)
+                if code in (10,102,190,200,294):
+                    raise ProviderError("meta_auth_or_permission_"+str(code),403)
+            except (ValueError,TypeError,AttributeError):
+                pass
         raise ProviderError("provider_http_" + str(r.status_code), r.status_code)
+    if url.startswith("https://graph.facebook.com/"):
+        # Honor Meta's usage feedback in addition to the internal conservative cap.
+        for header in ("X-App-Usage","X-Page-Usage","X-Business-Use-Case-Usage"):
+            raw=r.headers.get(header)
+            if not raw: continue
+            try:
+                import json
+                def usage(obj):
+                    if isinstance(obj,dict):
+                        for k,v in obj.items():
+                            if k in ("call_count","total_cputime","total_time") and type(v) in (int,float): yield v
+                            else: yield from usage(v)
+                    elif isinstance(obj,list):
+                        for v in obj: yield from usage(v)
+                if any(v>=85 for v in usage(json.loads(raw))):
+                    raise ProviderError("meta_rate_limit_usage_85",429)
+            except (ValueError,TypeError):
+                pass
     try:
         data = r.json()
     except ValueError:

@@ -6,3 +6,5 @@ Apify remains hard-disabled. No video metrics are collected. YouTube description
 - META_IG_BUSINESS_ID: linked Instagram professional account numeric ID (not Facebook Page ID)
 - META_GRAPH_VERSION: supported Graph API version, e.g. the version shown by your Meta app; no guessed version
 Existing repository variables for ID/version are supported as fallback. Schedule 7,22,37,52 * * * *; max 40 requests per run, rolling 160/h and 3840/24h, stop on auth or rate limit. Actual Meta quotas depend on the app; only eligible professional accounts can be queried.
+
+Meta rate-limit responses may be HTTP 400 with Graph API error codes; known throttling/authorization codes and usage headers at 85% trigger a one-hour pause. There is no automatic proxy, IP rotation, or authenticated scraping fallback.
