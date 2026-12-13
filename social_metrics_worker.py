@@ -100,53 +100,7 @@ async def process(conn,client,key,platform):
     return stored>0
 
 async def main():
-    key=os.environ.get("APIFY_API_TOKEN","").strip()
-    if not key:
-        print("[METRICS] APIFY_API_TOKEN missing; no requests and no rows written",flush=True)
-        return
-    # Read-only auth preflight; never print credentials or response bodies.
-    import re
-    print(f"[METRICS] token_prefix_valid={key.startswith('apify_api_')} token_length={len(key)}",flush=True)
-    async with httpx.AsyncClient(follow_redirects=False,timeout=20) as auth_client:
-        try:
-            response=await auth_client.get("https://api.apify.com/v2/users/me",headers={"Authorization":"Bearer "+key})
-        except httpx.HTTPError as exc:
-            raise RuntimeError("apify_auth_"+type(exc).__name__) from None
-        reason="unknown"
-        if response.status_code!=200:
-            try:
-                value=response.json().get("error",{}).get("type")
-                if isinstance(value,str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,80}",value):
-                    reason=value
-            except (ValueError,TypeError,AttributeError):
-                pass
-        print(f"[METRICS] auth_http={response.status_code} auth_reason={reason if response.status_code!=200 else 'ok'}",flush=True)
-        if response.status_code in (401,403):
-            raise RuntimeError("Apify token rejected; no paid calls")
-        if response.status_code != 200:
-            raise RuntimeError("Apify auth preflight unavailable; no paid calls")
-    validate_target()
-    conn=await asyncpg.connect(DATABASE_URL,statement_cache_size=0,timeout=20,command_timeout=30)
-    try:
-        # Small paid-pilot budget: at most four batches/day, three actor calls per batch.
-        # Each actor is requested with a USD 0.25 charge cap.
-        budget=await conn.fetchval("""
-          INSERT INTO influm_worker.social_metric_budget(day,batches)
-           VALUES ((now() AT TIME ZONE 'UTC')::date,1)
-          ON CONFLICT(day) DO UPDATE SET batches=influm_worker.social_metric_budget.batches+1
-           WHERE influm_worker.social_metric_budget.batches<4 RETURNING batches
-        """)
-        if not budget:
-            print("[METRICS] daily pilot batch limit reached",flush=True)
-            return
-        async with httpx.AsyncClient(follow_redirects=False) as client:
-            outcomes=[]
-            for platform in ("instagram","tiktok"):
-                outcomes.append(await process(conn,client,key,platform))
-            if not all(outcomes):
-                raise RuntimeError("provider collection incomplete; see safe logs")
-    finally:
-        await conn.close()
+    print("[METRICS] Apify OFF; zero paid calls",flush=True)
 
 if __name__=="__main__":
     asyncio.run(main())

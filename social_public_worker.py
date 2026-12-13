@@ -20,6 +20,7 @@ WITH due AS (
  WHERE platform=$1 AND provider='wikidata_public'
  AND ((status IN ('pending','retry','completed') AND next_run_at<=now())
  OR (status='running' AND lease_until<now()))
+ AND (status<>'completed' OR NOT EXISTS (SELECT 1 FROM influm_worker.collection_jobs other WHERE other.platform=collection_jobs.platform AND other.profile_key=collection_jobs.profile_key AND other.id<>collection_jobs.id AND other.status IN ('pending','retry','running','processing')))
  ORDER BY (status='pending') DESC,priority DESC,next_run_at,id
  LIMIT $2 FOR UPDATE SKIP LOCKED
 )
@@ -82,17 +83,17 @@ async def save(conn,job,token,entry):
         elif existing["platform_user_id"] is None and existing["username"]==name:
             # Only refresh public-source-only identities; never erase official observations.
             await conn.execute("""
-                UPDATE influm_worker.profiles_v31 SET followers_count=$3,collected_at=now()
+                UPDATE influm_worker.profiles_v31 SET followers_count=COALESCE($3,followers_count),collected_at=now()
                 WHERE platform=$1 AND username=$2 AND platform_user_id IS NULL
                   AND median_view_count IS NULL AND engagement_rate IS NULL
             """,platform,name,count)
         await conn.execute("""
             UPDATE influm_worker.collection_jobs
-            SET status='completed',last_error=$3,last_http_status=200,lease_token=NULL,lease_until=NULL,
+            SET status=CASE WHEN $3::text IS NULL THEN 'completed' ELSE 'retry' END,last_error=$3,last_http_status=200,lease_token=NULL,lease_until=NULL,
             next_run_at=now()+interval '7 days',updated_at=now()
             WHERE id=$1 AND lease_token=$2
-        """,job["id"],token,None if count is not None else "public_identity_only_metrics_unavailable")
-    return True,count is not None
+        """,job["id"],token,None if count is not None and count>0 else "public_identity_only_metrics_unavailable")
+    return True,count is not None and count>0
 
 async def discover(conn,client,platform):
     offset=await conn.fetchval("SELECT next_offset FROM influm_worker.social_discovery_cursor WHERE platform=$1",platform) or 0
@@ -113,7 +114,7 @@ async def discover(conn,client,platform):
             item=await conn.fetchval("""
                 INSERT INTO influm_worker.collection_jobs(platform,profile_key,source_url,provider,priority)
                 VALUES ($1,$2,$3,'wikidata_public',30)
-                ON CONFLICT(platform,profile_key,provider) DO NOTHING RETURNING id
+                ON CONFLICT DO NOTHING RETURNING id
             """,platform,h,url)
             added+=int(item is not None)
         await conn.execute("""
@@ -151,7 +152,7 @@ async def collect_platform(conn,client,platform):
     total=await conn.fetchval("SELECT count(DISTINCT username) FROM influm_worker.social_source_observations WHERE platform=$1",platform)
     # Once 100 verified identities are present, replenish the queue from Wikidata.
     pending=await conn.fetchval("SELECT count(*) FROM influm_worker.collection_jobs WHERE platform=$1 AND provider='wikidata_public' AND status='pending'",platform)
-    if total>=100 and pending<BATCH:
+    if pending<10000:
         try:
             await discover(conn,client,platform)
         except ProviderError as exc:

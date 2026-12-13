@@ -146,12 +146,23 @@ def links_from_public_text(text):
     return sorted(found)
 
 async def wikidata_query(client, query):
+    import asyncio
     try:
         response = await client.get(WD_ENDPOINT, params={"query":query,"format":"json"},
             headers={"User-Agent":WD_AGENT,"Accept":"application/sparql-results+json"},
             timeout=50,follow_redirects=False)
     except httpx.HTTPError as exc:
         raise ProviderError(type(exc).__name__) from None
+    if response.status_code == 429:
+        # Respect Retry-After; long cooldown is persisted by the caller. Never rotate identities.
+        raw=response.headers.get("Retry-After","30")
+        delay=int(raw) if raw.isdigit() else 60
+        if delay<=60:
+            await asyncio.sleep(max(30,delay))
+            try:
+                response=await client.get(WD_ENDPOINT,params={"query":query,"format":"json"},headers={"User-Agent":WD_AGENT,"Accept":"application/sparql-results+json"},timeout=50,follow_redirects=False)
+            except httpx.HTTPError as exc:
+                raise ProviderError(type(exc).__name__) from None
     if response.status_code != 200:
         raise ProviderError("wikidata_http_"+str(response.status_code),response.status_code)
     try:
@@ -290,6 +301,7 @@ APIFY_ACTORS = {"instagram_profile":"apify~instagram-profile-scraper",
                 "tiktok":"clockworks~tiktok-profile-scraper"}
 
 async def apify_rows(client, token, actor, payload, max_items):
+    raise ProviderError("paid_apify_disabled_by_policy")
     if not token or actor not in APIFY_ACTORS:
         raise ProviderError("apify_credentials_or_actor_missing")
     try:
