@@ -201,6 +201,8 @@ async def main():
         async with httpx.AsyncClient(timeout=50,follow_redirects=False) as client:
             sources=FreeSources()
             for platform in PLATFORMS:
+                if platform=="instagram" and all(os.getenv(k) for k in ("META_ACCESS_TOKEN","META_IG_BUSINESS_ID","META_GRAPH_VERSION")):
+                    print("[SOCIAL] Instagram assigned to rate-limited Meta worker",flush=True);continue
                 # Recheck shared cooldown after each platform; free official/profile paths still run.
                 blocked=await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.collection_jobs WHERE provider='wikidata_public' AND status='retry' AND last_error='wikidata_http_429' AND next_run_at>now())")
                 await collect_platform(conn,client,platform,sources,wd_allowed=not blocked)
