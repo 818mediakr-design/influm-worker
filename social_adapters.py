@@ -361,12 +361,19 @@ async def apify_instagram(client,token,names):
         reels=await apify_rows(client,token,"instagram_reels",
             {"username":list(valid),"resultsLimit":15,"skipPinnedPosts":True,"skipTrialReels":True,
              "includeSharesCount":False,"includeTranscript":False,"includeDownloadedVideo":False},15*len(valid))
-    except ProviderError:
+    except ProviderError as exc:
+        print(f"[IG] reels_provider_error={exc} http={exc.status}",flush=True)
+        if exc.status in (401,403):
+            raise
         reels=[]
+    print(f"[IG] verified_profiles={len(valid)} reel_rows={len(reels)}",flush=True)
     out={}
     for name,(identity,p,followers) in valid.items():
         own=[r for r in reels if str(r.get("ownerId"))==identity and str(r.get("ownerUsername","")).lower()==name]
+        # Views and plays are distinct in the provider schema. Do not substitute one for the other.
+        # Keep only the verified account's dated reels; report actual missing fields without logging payloads.
         median,rate=latest_video_metrics(own,id_key="id",date_key="timestamp",view_key="videoViewCount",like_key="likesCount",comment_key="commentsCount")
+        print(f"[IG] matched_reels={len(own)} distinct_ids={len({r.get('id') for r in own if isinstance(r.get('id'),(str,int))})} view_present={sum(count(r.get('videoViewCount')) is not None for r in own)} play_present={sum(count(r.get('videoPlayCount')) is not None for r in own)} likes_present={sum(count(r.get('likesCount')) is not None for r in own)} comments_present={sum(count(r.get('commentsCount')) is not None for r in own)} dated={sum(isinstance(r.get('timestamp'),str) for r in own)} complete={median is not None and rate is not None}",flush=True)
         out[name]=Profile("instagram",identity,name,p.get("fullName"),"https://www.instagram.com/"+name+"/",followers,median,rate)
     return out
 

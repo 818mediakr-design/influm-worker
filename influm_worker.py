@@ -128,6 +128,8 @@ async def official(client, handle):
             result["engagement"] = Decimal(sum(likes) + sum(comments)) / Decimal(sum(views))
         return result
     except (CollectionError, httpx.HTTPError, ValueError, KeyError) as exc:
+        if isinstance(exc, CollectionError) and exc.status in (401,403):
+            raise
         reason = str(exc) if isinstance(exc, CollectionError) else type(exc).__name__
         print(f"[INFLUM] official_video_metrics_unavailable reason={reason}", flush=True)
         return result
@@ -292,7 +294,7 @@ async def enqueue_social_links(conn,result):
             row=await conn.fetchval("""
                 INSERT INTO influm_worker.collection_jobs(platform,profile_key,source_url,provider,priority)
                 VALUES ($1,$2,$3,'apify_metrics',60)
-                ON CONFLICT(platform,profile_key,provider) DO NOTHING RETURNING id
+                ON CONFLICT DO NOTHING RETURNING id
                 """,platform,handle,url)
             added+=int(row is not None)
     return added
@@ -328,6 +330,7 @@ async def main():
                 raise RuntimeError("no visible jobs claimed; verify target and worker role")
             return
         stored = complete = failed = discovered = discovery_calls = 0
+        auth_failed = False
         print(f"[INFLUM] analytics_approved={ANALYTICS_APPROVED}", flush=True)
         async with httpx.AsyncClient(timeout=20, headers={"User-Agent": "INFLUM-Worker/3.1", "Accept-Language": "en-US,en;q=0.9"}) as client:
             for job in jobs:
@@ -355,6 +358,8 @@ async def main():
                         try:
                             discovered += await discover(conn, client, result["id"])
                         except (CollectionError, httpx.HTTPError, ValueError, KeyError) as exc:
+                            if isinstance(exc, CollectionError) and exc.status in (401,403):
+                                auth_failed = True
                             reason = str(exc) if isinstance(exc, CollectionError) else type(exc).__name__
                             print(f"[INFLUM] discovery_unavailable reason={reason}", flush=True)
                     print(f"[INFLUM] job={job['id']} source={result['source']} stored=true complete={full} followers={result['followers']} median={result['median']} engagement_present={result['engagement'] is not None}", flush=True)
@@ -362,10 +367,15 @@ async def main():
                     code = str(exc) if isinstance(exc, CollectionError) else type(exc).__name__
                     await finish(conn, job, token, error=code, http_status=getattr(exc, "status", None))
                     failed += 1
+                    if getattr(exc, "status", None) in (401,403):
+                        auth_failed = True
                     print(f"[INFLUM] job={job['id']} retry={code}", flush=True)
         print(f"[INFLUM] claimed={len(jobs)} stored={stored} score_ready={complete} failed={failed} discovered={discovered}", flush=True)
-        if stored != len(jobs) or (ANALYTICS_APPROVED and complete != len(jobs)):
-            raise RuntimeError("collection incomplete; inspect per-job results; missing metrics remain NULL")
+        if auth_failed:
+            raise RuntimeError("API authorization failure (401/403); inspect per-job results")
+        if stored == 0:
+            raise RuntimeError("collection batch stored zero profiles; inspect per-job results")
+        print("[INFLUM] batch stored profiles; incomplete jobs remain retry; exit=0",flush=True)
     finally:
         await conn.close()
 

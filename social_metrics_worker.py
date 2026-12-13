@@ -15,7 +15,10 @@ WITH due AS (
  WHERE platform=$1 AND provider='apify_metrics'
  AND ((status IN ('pending','retry','completed') AND next_run_at<=now())
  OR (status='running' AND lease_until<now()))
- ORDER BY (status='pending') DESC,priority DESC,next_run_at,id
+ AND (status<>'completed' OR NOT EXISTS (SELECT 1 FROM influm_worker.collection_jobs other
+    WHERE other.platform=collection_jobs.platform AND other.profile_key=collection_jobs.profile_key
+      AND other.id<>collection_jobs.id AND other.status IN ('pending','retry','running','processing')))
+ ORDER BY (last_error='partial_metrics') DESC NULLS LAST,(status='pending') DESC,priority DESC,next_run_at,id
  LIMIT $2 FOR UPDATE SKIP LOCKED
 )
 UPDATE influm_worker.collection_jobs j SET status='running',attempts=attempts+1,
@@ -53,7 +56,7 @@ async def settle(conn,job,token,profile=None,error=None,status=None):
                   VALUES ($1,$2,$3,$4,$5,$6,'apify_metrics')
                 """,profile.platform,profile.platform_user_id,profile.username,profile.followers_count,profile.median_view_count,profile.engagement_rate)
         full=profile is not None and profile.median_view_count is not None and profile.engagement_rate is not None
-        state="completed" if profile else "retry"
+        state="completed" if full else "retry"
         if profile:
             error=None if full else "partial_metrics"
             status=200
@@ -67,7 +70,7 @@ async def settle(conn,job,token,profile=None,error=None,status=None):
 
 async def process(conn,client,key,platform):
     token=uuid.uuid4()
-    jobs=await conn.fetch(CLAIM,platform,BATCH,token)
+    jobs=await conn.fetch(CLAIM,platform,1 if platform=="instagram" else BATCH,token)
     if not jobs:
         return True
     valid=[]
@@ -85,6 +88,8 @@ async def process(conn,client,key,platform):
         for job in valid:
             await settle(conn,job,token,error=str(exc),status=exc.status)
         print(f"[METRICS] platform={platform} provider_error={exc}",flush=True)
+        if exc.status in (401,403):
+            raise
         return False
     stored=full=0
     for job in valid:
@@ -116,9 +121,9 @@ async def main():
             except (ValueError,TypeError,AttributeError):
                 pass
         print(f"[METRICS] auth_http={response.status_code} auth_reason={reason if response.status_code!=200 else 'ok'}",flush=True)
-        if response.status_code==401:
+        if response.status_code in (401,403):
             raise RuntimeError("Apify token rejected; no paid calls")
-        if response.status_code not in (200,403):
+        if response.status_code != 200:
             raise RuntimeError("Apify auth preflight unavailable; no paid calls")
     validate_target()
     conn=await asyncpg.connect(DATABASE_URL,statement_cache_size=0,timeout=20,command_timeout=30)
@@ -135,9 +140,11 @@ async def main():
             print("[METRICS] daily pilot batch limit reached",flush=True)
             return
         async with httpx.AsyncClient(follow_redirects=False) as client:
+            outcomes=[]
             for platform in ("instagram","tiktok"):
-                if not await process(conn,client,key,platform):
-                    raise RuntimeError("provider collection incomplete; see safe logs")
+                outcomes.append(await process(conn,client,key,platform))
+            if not all(outcomes):
+                raise RuntimeError("provider collection incomplete; see safe logs")
     finally:
         await conn.close()
 
