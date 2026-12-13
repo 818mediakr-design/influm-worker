@@ -200,17 +200,69 @@ async def wikidata_query(client, query):
     except (ValueError, KeyError, TypeError):
         raise ProviderError("wikidata_invalid_response") from None
 
-def wd_query(platform, handles):
-    prop = WD_PROPERTIES[platform]
-    values = " ".join(json.dumps(h,ensure_ascii=True) for h in handles)
-    return f"""
+WD_PREFIXES = """
 PREFIX p: <http://www.wikidata.org/prop/>
 PREFIX ps: <http://www.wikidata.org/prop/statement/>
 PREFIX pq: <http://www.wikidata.org/prop/qualifier/>
 PREFIX pqv: <http://www.wikidata.org/prop/qualifier/value/>
 PREFIX pr: <http://www.wikidata.org/prop/reference/>
 PREFIX wikibase: <http://wikiba.se/ontology#>
-PREFIX prov: <http://www.w3.org/ns/prov#>
+PREFIX prov: <http://www.w3.org/ns/prov#>"""
+WD_ITEM = re.compile(r"http://www\.wikidata\.org/entity/Q[0-9]+")
+WD_STATEMENT = re.compile(r"http://www\.wikidata\.org/entity/statement/[Qq][0-9]+-[0-9A-Fa-f-]{1,64}")
+
+def wd_identity_query(platform, handles):
+    """Step 1 (light): which handles have a live, non-deprecated account statement."""
+    prop = WD_PROPERTIES[platform]
+    values = " ".join(json.dumps(h,ensure_ascii=True) for h in handles)
+    return f"""{WD_PREFIXES}
+SELECT ?item ?handle ?statement WHERE {{
+ VALUES ?handle {{ {values} }}
+ ?item p:{prop} ?statement .
+ ?statement ps:{prop} ?handle ; wikibase:rank ?rank .
+ FILTER(?rank != wikibase:DeprecatedRank)
+ FILTER NOT EXISTS {{ ?statement pq:P582 ?end }}
+}}"""
+
+def wd_metric_query(platform, triples):
+    """Step 2: follower observations only for statements confirmed in step 1."""
+    prop = WD_PROPERTIES[platform]
+    rows = []
+    for item, handle, stmt in triples:
+        if not (isinstance(item,str) and WD_ITEM.fullmatch(item) and isinstance(stmt,str) and WD_STATEMENT.fullmatch(stmt)):
+            continue
+        rows.append(f"(<{item}> {json.dumps(handle,ensure_ascii=True)} <{stmt}>)")
+    if not rows:
+        return None
+    return f"""{WD_PREFIXES}
+SELECT ?item ?handle ?statement ?metricstatement ?followers ?date ?precision ?refurl WHERE {{
+ VALUES (?item ?handle ?statement) {{ {" ".join(rows)} }}
+ {{
+   ?statement pq:P3744 ?followers ; pq:P585 ?date ; pqv:P585 ?dv ; prov:wasDerivedFrom ?ref .
+   BIND(?statement AS ?metricstatement)
+ }} UNION {{
+   ?item p:P8687 ?metricstatement .
+   ?metricstatement ps:P8687 ?followers ; pq:{prop} ?handle ; pq:P585 ?date ;
+     pqv:P585 ?dv ; prov:wasDerivedFrom ?ref ; wikibase:rank ?metricrank .
+   FILTER(?metricrank != wikibase:DeprecatedRank)
+ }}
+ ?dv wikibase:timePrecision ?precision .
+ ?ref pr:P854 ?refurl .
+}}"""
+
+async def wikidata_lookup(client, platform, handles):
+    """Two light queries instead of one heavy OPTIONAL query; returns rows for parse_wikidata."""
+    identity = await wikidata_query(client, wd_identity_query(platform, handles))
+    triples = {(binding(r,"item"),binding(r,"handle"),binding(r,"statement")) for r in identity}
+    query = wd_metric_query(platform, sorted(t for t in triples if all(isinstance(x,str) for x in t)))
+    metrics = await wikidata_query(client, query) if query else []
+    return identity + metrics
+
+def wd_query(platform, handles):
+    """Legacy single-query form (kept for tests/reference); the worker uses wikidata_lookup."""
+    prop = WD_PROPERTIES[platform]
+    values = " ".join(json.dumps(h,ensure_ascii=True) for h in handles)
+    return f"""{WD_PREFIXES}
 SELECT ?item ?handle ?statement ?metricstatement ?followers ?date ?precision ?refurl WHERE {{
  VALUES ?handle {{ {values} }}
  ?item p:{prop} ?statement .

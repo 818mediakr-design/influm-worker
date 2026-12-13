@@ -79,5 +79,45 @@ class ApifyAdapterTests(unittest.TestCase):
         self.assertEqual(parse_public_html("tiktok","example","https://www.tiktok.com/@example",html).followers_count,1234)
         self.assertIsNone(parse_public_html("tiktok","different","https://www.tiktok.com/@different",html))
 
+
+class WikidataSplitTests(unittest.TestCase):
+    def test_identity_query_is_light(self):
+        from social_adapters import wd_identity_query
+        q=wd_identity_query("tiktok",["example"])
+        self.assertIn('"example"',q); self.assertNotIn("OPTIONAL",q); self.assertNotIn("P8687",q)
+    def test_metric_query_only_valid_triples(self):
+        from social_adapters import wd_metric_query
+        ok=("http://www.wikidata.org/entity/Q123","example","http://www.wikidata.org/entity/statement/Q123-0A1B-2C3D")
+        bad=("http://www.wikidata.org/entity/Q1> . ?x ?y ?z . <x","x","http://www.wikidata.org/entity/statement/Q1-a")
+        q=wd_metric_query("instagram",[ok,bad])
+        self.assertIn("<http://www.wikidata.org/entity/Q123>",q); self.assertNotIn("?x ?y ?z",q)
+        self.assertIsNone(wd_metric_query("instagram",[bad]))
+    def test_lookup_merges_rows(self):
+        import asyncio,httpx,json
+        from social_adapters import wikidata_lookup
+        calls=[]
+        def handler(req):
+            q=req.url.params["query"]; calls.append(q)
+            if "P8687" not in q:
+                rows=[bind(item="http://www.wikidata.org/entity/Q123",handle="example",
+                           statement="http://www.wikidata.org/entity/statement/Q123-ab")]
+            else:
+                rows=[bind(item="http://www.wikidata.org/entity/Q123",handle="example",
+                           statement="http://www.wikidata.org/entity/statement/Q123-ab",
+                           followers="500",date="2026-06-01T00:00:00Z",precision="11",
+                           refurl="https://www.instagram.com/example/")]
+            return httpx.Response(200,json={"results":{"bindings":rows}})
+        async def run():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+                return await wikidata_lookup(c,"instagram",["example"])
+        rows=asyncio.run(run())
+        self.assertEqual(len(calls),2)
+        entry=parse_wikidata("instagram",rows)["example"]
+        self.assertIn((500,datetime(2026,6,1,tzinfo=timezone.utc)),
+                      next(iter(entry["statements"].values()))["metrics"])
+    def test_freshness_window_is_one_year(self):
+        import social_public_worker
+        self.assertEqual(social_public_worker.FRESH_DAYS,365)
+
 if __name__=="__main__":
     unittest.main()

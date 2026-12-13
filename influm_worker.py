@@ -298,72 +298,102 @@ async def enqueue_social_links(conn,result):
             added+=int(row is not None)
     return added
 
+RUN_SECONDS = int(os.environ.get("INFLUM_YT_RUN_SECONDS", "900"))   # 15-minute time budget per run
+MAX_BATCHES = int(os.environ.get("INFLUM_YT_MAX_BATCHES", "120"))    # hard cap: 120 x 50 = 6,000 channels
+MAX_DISCOVERY_CALLS = 40                                             # channelSections calls per run (1 unit each)
+
+async def process_batch(conn, client, token, jobs, discovery_budget):
+    """Process one claimed batch. Returns (stored, positive, added, discovered, auth_failed, discovery_calls)."""
+    stored=positive=added=discovered=calls=0
+    auth_failed=False
+    ids=[]; handles=[]; invalid=[]
+    for job in jobs:
+        key=job["profile_key"]
+        if CHANNEL_ID.fullmatch(key) and job["source_url"]=="https://www.youtube.com/channel/"+key:
+            ids.append(job)
+        elif HANDLE.fullmatch(key):
+            try:
+                verify_url(job["source_url"],key)
+                handles.append(job)
+            except CollectionError:
+                invalid.append(job)
+        else:
+            invalid.append(job)
+    for job in invalid:
+        await finish(conn,job,token,error="invalid_channel_reference")
+    groups=[(ids,{"id":",".join(j["profile_key"] for j in ids)})] if ids else []
+    groups += [([j],{"forHandle":j["profile_key"]}) for j in handles]
+    for group,selector in groups:
+        try:
+            data=await api(client,"channels",part="snippet,statistics",**selector)
+            byid={ch.get("id"):ch for ch in data.get("items",[]) if CHANNEL_ID.fullmatch(ch.get("id",""))}
+            for job in group:
+                key=job["profile_key"]
+                ch=byid.get(key) if CHANNEL_ID.fullmatch(key) else (next(iter(byid.values())) if len(byid)==1 else None)
+                if not ch:
+                    await finish(conn,job,token,error="youtube_channel_not_verified",http_status=200)
+                    continue
+                st=ch.get("statistics",{})
+                result={"id":ch["id"],"name":ch.get("snippet",{}).get("title"),
+                    "followers":None if st.get("hiddenSubscriberCount") else integer(st.get("subscriberCount")),
+                    "median":None,"engagement":None,"source":"youtube_data_api",
+                    "discovery_links":links_from_public_text(ch.get("snippet",{}).get("description"))}
+                ok=await finish(conn,job,token,result=result,http_status=200)
+                stored+=1; positive+=int(ok)
+                added+=await enqueue_social_links(conn,result)
+        except CollectionError as exc:
+            auth_failed |= exc.status in (401,403)
+            for job in group:
+                if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.collection_jobs WHERE id=$1 AND lease_token=$2)",job["id"],token):
+                    await finish(conn,job,token,error=str(exc),http_status=exc.status)
+            print(f"[YT] API error={exc}",flush=True)
+            if auth_failed:
+                return stored,positive,added,discovered,auth_failed,calls
+    # Bounded free discovery from related-channel sections; never collects video metrics.
+    for j in ids[:DISCOVERY_LIMIT]:
+        if calls>=discovery_budget:
+            break
+        calls+=1
+        try:
+            discovered+=await discover(conn,client,j["profile_key"])
+        except (CollectionError,httpx.HTTPError) as exc:
+            print(f"[YT] discovery_error={exc}",flush=True)
+            if isinstance(exc,CollectionError) and exc.status in (401,403):
+                auth_failed=True
+                break
+    return stored,positive,added,discovered,auth_failed,calls
+
 async def main():
     if not re.fullmatch(r"AIza[A-Za-z0-9_-]{35}",YOUTUBE_API_KEY or ""):
         raise RuntimeError("YOUTUBE_API_KEY format invalid")
     validate_target()
+    loop=asyncio.get_running_loop()
+    deadline=loop.time()+RUN_SECONDS
     conn=await asyncpg.connect(DATABASE_URL,statement_cache_size=0,timeout=20,command_timeout=30)
+    totals={"batches":0,"claimed":0,"stored":0,"positive":0,"social":0,"discovered":0,"discovery_calls":0}
+    auth_failed=False
     try:
-        token=uuid.uuid4()
-        jobs=await conn.fetch(CLAIM,BATCH_SIZE,token,False)
-        if not jobs:
+        async with httpx.AsyncClient(timeout=25,follow_redirects=False) as client:
+            # Repeat 50-channel batches until the time budget, the batch cap, or an empty queue.
+            while totals["batches"]<MAX_BATCHES and loop.time()<deadline:
+                token=uuid.uuid4()
+                jobs=await conn.fetch(CLAIM,BATCH_SIZE,token,False)
+                if not jobs:
+                    break
+                totals["batches"]+=1; totals["claimed"]+=len(jobs)
+                s,p,a,d,auth,calls=await process_batch(conn,client,token,jobs,MAX_DISCOVERY_CALLS-totals["discovery_calls"])
+                totals["stored"]+=s; totals["positive"]+=p; totals["social"]+=a
+                totals["discovered"]+=d; totals["discovery_calls"]+=calls
+                if auth:
+                    auth_failed=True
+                    break
+                if totals["batches"]%10==0:
+                    print(f"[YT] progress batches={totals['batches']} stored={totals['stored']}",flush=True)
+        print("[YT] "+" ".join(f"{k}={v}" for k,v in totals.items()),flush=True)
+        if totals["claimed"]==0:
             print("[YT] no due jobs",flush=True)
             return
-        stored=positive=added=0
-        auth_failed=False
-        async with httpx.AsyncClient(timeout=25,follow_redirects=False) as client:
-            ids=[]; handles=[]; invalid=[]
-            for job in jobs:
-                key=job["profile_key"]
-                if CHANNEL_ID.fullmatch(key) and job["source_url"]=="https://www.youtube.com/channel/"+key:
-                    ids.append(job)
-                elif HANDLE.fullmatch(key):
-                    try:
-                        verify_url(job["source_url"],key)
-                        handles.append(job)
-                    except CollectionError:
-                        invalid.append(job)
-                else:
-                    invalid.append(job)
-            for job in invalid:
-                await finish(conn,job,token,error="invalid_channel_reference")
-            groups=[(ids,{"id":",".join(j["profile_key"] for j in ids)})] if ids else []
-            groups += [([j],{"forHandle":j["profile_key"]}) for j in handles]
-            for group,selector in groups:
-                try:
-                    data=await api(client,"channels",part="snippet,statistics",**selector)
-                    byid={ch.get("id"):ch for ch in data.get("items",[]) if CHANNEL_ID.fullmatch(ch.get("id",""))}
-                    for job in group:
-                        key=job["profile_key"]
-                        ch=byid.get(key) if CHANNEL_ID.fullmatch(key) else (next(iter(byid.values())) if len(byid)==1 else None)
-                        if not ch:
-                            await finish(conn,job,token,error="youtube_channel_not_verified",http_status=200)
-                            continue
-                        st=ch.get("statistics",{})
-                        result={"id":ch["id"],"name":ch.get("snippet",{}).get("title"),
-                            "followers":None if st.get("hiddenSubscriberCount") else integer(st.get("subscriberCount")),
-                            "median":None,"engagement":None,"source":"youtube_data_api",
-                            "discovery_links":links_from_public_text(ch.get("snippet",{}).get("description"))}
-                        ok=await finish(conn,job,token,result=result,http_status=200)
-                        stored+=1; positive+=int(ok)
-                        added+=await enqueue_social_links(conn,result)
-                except CollectionError as exc:
-                    auth_failed |= exc.status in (401,403)
-                    for job in group:
-                        if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.collection_jobs WHERE id=$1 AND lease_token=$2)",job["id"],token):
-                            await finish(conn,job,token,error=str(exc),http_status=exc.status)
-                    print(f"[YT] API error={exc}",flush=True)
-            # Bounded free discovery: existing channel references and public popular-channel chart.
-            # The video chart discovers channel IDs only; it never collects video metrics.
-            discovered=0
-            for j in ids[:2]:
-                try:
-                    discovered+=await discover(conn,client,j["profile_key"])
-                except (CollectionError,httpx.HTTPError) as exc:
-                    print(f"[YT] discovery_error={exc}",flush=True)
-                    if isinstance(exc,CollectionError) and exc.status in (401,403): auth_failed=True
-            print(f"[YT] claimed={len(jobs)} id_batch={len(ids)} handles={len(handles)} stored={stored} positive_followers={positive} social_candidates_added={added} youtube_candidates_added={discovered}",flush=True)
-        if auth_failed or stored==0:
+        if auth_failed or totals["stored"]==0:
             raise RuntimeError("YouTube API failure or zero stored profiles")
     finally:
         await conn.close()

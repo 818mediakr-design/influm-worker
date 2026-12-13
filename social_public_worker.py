@@ -7,14 +7,15 @@ from datetime import datetime, timezone, timedelta
 import asyncpg
 import httpx
 from influm_worker import validate_target, DATABASE_URL
-from social_adapters import (ProviderError, public_profile_link, wikidata_query,
-    wd_query, parse_wikidata, wikidata_discover, binding)
+from social_adapters import (ProviderError, public_profile_link, wikidata_lookup,
+    parse_wikidata, wikidata_discover, binding)
 
 from free_profile_sources import FreeSources
 
 BATCH = 60
-CHUNK = 30
-DISCOVERY_PAGE = 90
+CHUNK = 15            # smaller VALUES lists keep WDQS well under its timeout
+DISCOVERY_PAGE = 300  # faster queue fill; cursor still prevents rediscovery
+FRESH_DAYS = 365      # follower observations up to one year old are used; observed date is stored
 PLATFORMS = ("instagram", "tiktok")
 CLAIM = """
 WITH due AS (
@@ -68,7 +69,7 @@ async def save(conn,job,token,entry):
              ON CONFLICT(platform,username,statement_id) DO UPDATE SET
                 followers_count=EXCLUDED.followers_count,followers_observed_at=EXCLUDED.followers_observed_at,collected_at=now()
             """,platform,name,v["qid"],stmt,pair[0],pair[1])
-        recent=[x for x in all_metrics if x[1]>=datetime.now(timezone.utc)-timedelta(days=30)]
+        recent=[x for x in all_metrics if x[1]>=datetime.now(timezone.utc)-timedelta(days=FRESH_DAYS)]
         latest=max((x[1] for x in recent),default=None)
         latest_counts={x[0] for x in recent if x[1]==latest}
         count=next(iter(latest_counts)) if len(latest_counts)==1 else None
@@ -109,7 +110,9 @@ async def discover(conn,client,platform):
             # Exact case is preserved for WDQS matching in the next verification.
             # Canonical queue keys are lowercase; skip case variants rather than guess.
             if h!=h.lower():
-                continue
+                if platform!="instagram":
+                    continue
+                h=h.lower()
             url=url_for(platform,h)
             if public_profile_link(url)!=(platform,h,url):
                 continue
@@ -155,7 +158,7 @@ async def collect_platform(conn,client,platform,sources,wd_allowed=True):
         observations={}; wd_error=None
         if wd_allowed:
             try:
-                rows=await wikidata_query(client,wd_query(platform,handles))
+                rows=await wikidata_lookup(client,platform,handles)
                 observations=parse_wikidata(platform,rows)
             except ProviderError as exc:
                 wd_error=exc
@@ -164,8 +167,9 @@ async def collect_platform(conn,client,platform,sources,wd_allowed=True):
         for j in chunk:
             name=j["profile_key"].lower(); entry=observations.get(name)
             # Prefer fresh verified Wikidata count; otherwise try the free profile source.
-            recent=bool(entry and any(stamp>=datetime.now(timezone.utc)-timedelta(days=30) and n>0 for v in entry["statements"].values() for n,stamp in v["metrics"]))
-            if not recent:
+            recent=bool(entry and any(stamp>=datetime.now(timezone.utc)-timedelta(days=FRESH_DAYS) and n>0 for v in entry["statements"].values() for n,stamp in v["metrics"]))
+            # TikTok: Wikidata-confirmed listing only (public profile pages are robots-blocked).
+            if not recent and platform!="tiktok":
                 profile=await sources.profile(client,platform,name,j["source_url"])
                 if profile and await save_free(conn,j,token,profile):
                     verified+=1;metrics+=1;continue
@@ -202,7 +206,13 @@ async def main():
             sources=FreeSources()
             for platform in PLATFORMS:
                 if platform=="instagram" and all(os.getenv(k) for k in ("META_ACCESS_TOKEN","META_IG_BUSINESS_ID","META_GRAPH_VERSION")):
-                    print("[SOCIAL] Instagram assigned to rate-limited Meta worker",flush=True);continue
+                    print("[SOCIAL] Instagram assigned to rate-limited Meta worker; replenishing candidates only",flush=True)
+                    blocked=await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.collection_jobs WHERE provider='wikidata_public' AND status='retry' AND last_error='wikidata_http_429' AND next_run_at>now())")
+                    pending=await conn.fetchval("SELECT count(*) FROM influm_worker.collection_jobs WHERE platform='instagram' AND provider='wikidata_public' AND status='pending'")
+                    if not blocked and pending<5000:
+                        try: await discover(conn,client,"instagram")
+                        except ProviderError as exc: print(f"[SOCIAL] platform=instagram discovery_error={exc}",flush=True)
+                    continue
                 # Recheck shared cooldown after each platform; free official/profile paths still run.
                 blocked=await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.collection_jobs WHERE provider='wikidata_public' AND status='retry' AND last_error='wikidata_http_429' AND next_run_at>now())")
                 await collect_platform(conn,client,platform,sources,wd_allowed=not blocked)
