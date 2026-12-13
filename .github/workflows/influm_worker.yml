@@ -9,6 +9,7 @@ on:
       - 'social_adapters.py'
       - 'social_metrics_worker.py'
       - 'social_public_worker.py'
+      - 'free_profile_sources.py'
       - 'test_social_adapters.py'
       - '.github/workflows/influm_worker.yml'
   schedule:
@@ -58,8 +59,12 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install asyncpg==0.30.0 httpx==0.28.1
-      - run: python -m py_compile influm_worker.py social_public_worker.py social_adapters.py
+      - run: python -m py_compile influm_worker.py social_public_worker.py social_adapters.py free_profile_sources.py
+      - run: python -m unittest test_social_adapters.py
       - name: Collect free public followers
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          META_IG_BUSINESS_ID: ${{ vars.META_IG_BUSINESS_ID }}
+          META_GRAPH_VERSION: ${{ vars.META_GRAPH_VERSION }}
         run: python social_public_worker.py

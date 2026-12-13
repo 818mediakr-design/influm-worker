@@ -60,42 +60,24 @@ class ApifyAdapterTests(unittest.TestCase):
         self.assertEqual(latest_video_metrics(rows,**args),(107,None))
         rows[0]["views"]=None
         self.assertEqual(latest_video_metrics(rows,**args),(None,None))
-    def test_instagram_verified_views_and_missing(self):
+    def test_paid_disabled(self):
         import asyncio
         import httpx
-        from datetime import timedelta
-        from social_adapters import apify_instagram
-        async def run(missing):
-            def handler(req):
-                if "instagram-profile-scraper" in str(req.url):
-                    return httpx.Response(200,json=[{"username":"example","id":"1234","followersCount":100}])
-                rows=[{"id":str(i),"ownerId":"1234","ownerUsername":"example","timestamp":(datetime(2024,1,1,tzinfo=timezone.utc)+timedelta(days=i)).isoformat(),"videoViewCount":100+i,"videoPlayCount":500+i,"likesCount":5,"commentsCount":1} for i in range(15)]
-                if missing: rows[0]["videoViewCount"]=None
-                return httpx.Response(200,json=rows)
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                p=(await apify_instagram(client,"test-placeholder",["example"]))["example"]
-            self.assertEqual(p.median_view_count,None if missing else 107)
-            self.assertEqual(p.engagement_rate is None,missing)
-        asyncio.run(run(False))
-        asyncio.run(run(True))
-
-    def test_tiktok_provider_identity(self):
-        import asyncio
-        import httpx
-        from social_adapters import apify_tiktok
+        from social_adapters import apify_rows,ProviderError
         async def run():
             def handler(req):
-                self.assertEqual(req.url.host,"api.apify.com")
-                return httpx.Response(200,json=[
-                    {"id":"1","authorMeta":{"id":"1234","name":"example","fans":0},"playCount":0},
-                    {"id":"2","authorMeta":{"id":"4567","name":"unrequested","fans":10}}
-                ])
+                self.fail("paid call must not happen")
             async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                data=await apify_tiktok(client,"test-placeholder",["example"])
-            self.assertEqual(list(data),["example"])
-            self.assertEqual(data["example"].followers_count,0)
-            self.assertIsNone(data["example"].median_view_count)
+                with self.assertRaisesRegex(ProviderError,"paid_apify_disabled_by_policy"):
+                    await apify_rows(client,"test","instagram_profile",{},1)
         asyncio.run(run())
+    def test_tiktok_public_exact_identity(self):
+        import json
+        from free_profile_sources import parse_public_html
+        d={"__DEFAULT_SCOPE__":{"webapp.user-detail":{"userInfo":{"user":{"uniqueId":"example","id":"123"},"stats":{"followerCount":1234}}}}}
+        html='<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">'+json.dumps(d)+'</script>'
+        self.assertEqual(parse_public_html("tiktok","example","https://www.tiktok.com/@example",html).followers_count,1234)
+        self.assertIsNone(parse_public_html("tiktok","different","https://www.tiktok.com/@different",html))
 
 if __name__=="__main__":
     unittest.main()
