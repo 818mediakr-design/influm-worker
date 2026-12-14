@@ -303,9 +303,12 @@ async def finish_many(conn, token, pairs):
             ids.append(job["id"]); states.append("completed" if ok else "retry"); errors.append(err)
         await conn.execute("""
             UPDATE influm_worker.collection_jobs j
-            SET status=x.s, lease_token=NULL, lease_until=NULL, last_http_status=200,
+            SET status=CASE WHEN x.e='profile_identity_conflict' AND j.attempts>=3 THEN 'blocked' ELSE x.s END,
+                lease_token=NULL, lease_until=NULL, last_http_status=200,
                 last_error=x.e, updated_at=now(),
-                next_run_at=now()+CASE WHEN x.s='completed' THEN interval '24 hours' ELSE interval '1 hour' END
+                -- Conflicts and hidden subscriber counts do not resolve within an hour:
+                -- recheck daily, and stop identity conflicts after three attempts.
+                next_run_at=now()+interval '24 hours'
             FROM unnest($1::bigint[],$2::text[],$3::text[]) AS x(i,s,e)
             WHERE j.id=x.i AND j.lease_token=$4 AND j.status='running'
             """, ids, states, errors, token)
