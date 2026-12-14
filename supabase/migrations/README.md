@@ -7,4 +7,4 @@ when it is pushed to `main`.
 - Write SQL that is safe to re-run where possible (`if not exists`, `create or replace`).
 - SQL you already ran by hand: commit the file **and** add its version number to `BASELINE`. It is then recorded as
   applied without being executed again.
-- Needs repository secrets `SUPABASE_ACCESS_TOKEN` and `SUPABASE_DB_PASSWORD`; without them the job is skipped.
+- Needs only the repository secret `SUPABASE_ACCESS_TOKEN` (no database password); without it the job is skipped.
