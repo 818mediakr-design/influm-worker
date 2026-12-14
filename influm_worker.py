@@ -242,6 +242,75 @@ async def finish(conn, job, token, result=None, error=None, http_status=None):
             http_status, None if complete else ("analytics_approval_pending" if raw_only else (error or "required_metrics_missing")))
         return complete
 
+async def finish_many(conn, token, pairs):
+    """Store a whole batch of verified channel results in a few set-based statements.
+    pairs: list of (job, result). Returns number of jobs completed with a positive count."""
+    if not pairs:
+        return 0
+    seen = {}
+    for job, r in pairs:
+        seen.setdefault(r["id"], (job, r))
+    uniq = list(seen.values())
+    cids = [r["id"] for _, r in uniq]
+    names = [r["name"] for _, r in uniq]
+    counts = [r["followers"] for _, r in uniq]
+    usernames = [j["profile_key"].lower() for j, _ in uniq]
+    canon = ["inf_" + hashlib.sha256(("youtube:" + c).encode()).hexdigest()[:20] for c in cids]
+    async with conn.transaction():
+        await conn.execute("""
+            INSERT INTO public.influm_youtube_subscriber_observations
+                (channel_id,display_name,subscriber_count,observed_at)
+            SELECT c,n,f,now() FROM unnest($1::text[],$2::text[],$3::bigint[]) AS x(c,n,f)
+            ON CONFLICT(channel_id) DO UPDATE SET
+                display_name=EXCLUDED.display_name,
+                subscriber_count=EXCLUDED.subscriber_count,observed_at=EXCLUDED.observed_at
+            """, cids, names, counts)
+        # Known channels: refresh the follower count only (same as the per-job path).
+        updated = await conn.fetch("""
+            UPDATE influm_worker.profiles_v31 p SET followers_count=x.f, collected_at=now()
+            FROM unnest($1::text[],$2::bigint[]) AS x(c,f)
+            WHERE p.platform='youtube' AND p.platform_user_id=x.c
+            RETURNING x.c
+            """, cids, counts)
+        known = {r["c"] for r in updated}
+        new = [i for i, c in enumerate(cids) if c not in known]
+        if new:
+            await conn.execute("""
+                INSERT INTO influm_worker.profiles_v31
+                    (canonical_id,platform,platform_user_id,username,display_name,profile_url,
+                     followers_count,median_view_count,engagement_rate,fake_penalty,momentum_30d,collected_at)
+                SELECT k,'youtube',c,u,n,'https://www.youtube.com/channel/'||c,f,NULL,NULL,NULL,1.00,now()
+                FROM unnest($1::text[],$2::text[],$3::text[],$4::text[],$5::bigint[]) AS x(k,c,u,n,f)
+                ON CONFLICT (platform,username) DO UPDATE SET
+                    platform_user_id=EXCLUDED.platform_user_id, display_name=EXCLUDED.display_name,
+                    profile_url=EXCLUDED.profile_url, followers_count=EXCLUDED.followers_count,
+                    collected_at=EXCLUDED.collected_at
+                WHERE influm_worker.profiles_v31.platform_user_id IS NULL
+                   OR influm_worker.profiles_v31.platform_user_id=EXCLUDED.platform_user_id
+                """, [canon[i] for i in new], [cids[i] for i in new], [usernames[i] for i in new],
+                [names[i] for i in new], [counts[i] for i in new])
+        stored = {r["platform_user_id"] for r in await conn.fetch(
+            "SELECT platform_user_id FROM influm_worker.profiles_v31 WHERE platform='youtube' AND platform_user_id=ANY($1::text[])", cids)}
+        ids=[]; states=[]; errors=[]
+        positive = 0
+        for job, r in pairs:
+            if r["id"] not in stored:
+                ok, err = False, "profile_identity_conflict"
+            else:
+                ok = r["followers"] is not None and r["followers"] > 0
+                err = None if ok else "required_metrics_missing"
+            positive += int(ok)
+            ids.append(job["id"]); states.append("completed" if ok else "retry"); errors.append(err)
+        await conn.execute("""
+            UPDATE influm_worker.collection_jobs j
+            SET status=x.s, lease_token=NULL, lease_until=NULL, last_http_status=200,
+                last_error=x.e, updated_at=now(),
+                next_run_at=now()+CASE WHEN x.s='completed' THEN interval '24 hours' ELSE interval '1 hour' END
+            FROM unnest($1::bigint[],$2::text[],$3::text[]) AS x(i,s,e)
+            WHERE j.id=x.i AND j.lease_token=$4 AND j.status='running'
+            """, ids, states, errors, token)
+    return positive
+
 async def discover(conn, client, cid):
     source = "https://www.youtube.com/channel/" + cid
     depth = await conn.fetchval("""
@@ -257,33 +326,37 @@ async def discover(conn, client, cid):
         for target in item.get("contentDetails", {}).get("channels", []):
             if isinstance(target, str) and CHANNEL_ID.fullmatch(target) and target != cid:
                 targets.add(target)
-    added = 0
+    picked = sorted(targets)[:DISCOVERY_FANOUT]
+    if not picked:
+        return 0
+    urls = ["https://www.youtube.com/channel/" + t for t in picked]
+    # Set-based writes: two round trips instead of two per target.
     async with conn.transaction():
-        for target in sorted(targets)[:DISCOVERY_FANOUT]:
-            url = "https://www.youtube.com/channel/" + target
-            await conn.execute("""
-                INSERT INTO influm_worker.discovery_edges
-                    (source_url,target_url,source_platform,target_platform,relation_type,depth)
-                VALUES ($1,$2,'youtube','youtube','channel_reference',$3)
-                ON CONFLICT DO NOTHING
-                """, source, url, depth + 1)
-            row = await conn.fetchval("""
-                INSERT INTO influm_worker.collection_jobs
-                    (platform,profile_key,source_url,provider,priority)
-                SELECT 'youtube',$1,$2,'direct',40
-                WHERE NOT EXISTS (SELECT 1 FROM influm_worker.profiles_v31
-                    WHERE platform='youtube' AND platform_user_id=$1)
-                ON CONFLICT DO NOTHING RETURNING id
-                """, target, url)
-            added += int(row is not None)
+        await conn.execute("""
+            INSERT INTO influm_worker.discovery_edges
+                (source_url,target_url,source_platform,target_platform,relation_type,depth)
+            SELECT $1,u,'youtube','youtube','channel_reference',$3 FROM unnest($2::text[]) AS u
+            ON CONFLICT DO NOTHING
+            """, source, urls, depth + 1)
+        rows = await conn.fetch("""
+            INSERT INTO influm_worker.collection_jobs (platform,profile_key,source_url,provider,priority)
+            SELECT 'youtube',t,u,'direct',40 FROM unnest($1::text[],$2::text[]) AS x(t,u)
+            WHERE NOT EXISTS (SELECT 1 FROM influm_worker.profiles_v31
+                WHERE platform='youtube' AND platform_user_id=x.t)
+            ON CONFLICT DO NOTHING RETURNING id
+            """, picked, urls)
+    added = len(rows)
     return added
 
 async def enqueue_social_links(conn,result):
     # A URL in a description is a discovery lead, not proof of common ownership.
+    links = result.get("discovery_links",[])[:20]
+    if not links:
+        return 0
     source = "https://www.youtube.com/channel/" + result["id"]
     added = 0
     async with conn.transaction():
-        for platform,handle,url in result.get("discovery_links",[])[:20]:
+        for platform,handle,url in links:
             await conn.execute("""
                 INSERT INTO influm_worker.discovery_edges
                     (source_url,target_url,source_platform,target_platform,relation_type,depth)
@@ -327,6 +400,7 @@ async def process_batch(conn, client, token, jobs, discovery_budget):
         try:
             data=await api(client,"channels",part="snippet,statistics",**selector)
             byid={ch.get("id"):ch for ch in data.get("items",[]) if CHANNEL_ID.fullmatch(ch.get("id",""))}
+            pairs=[]
             for job in group:
                 key=job["profile_key"]
                 ch=byid.get(key) if CHANNEL_ID.fullmatch(key) else (next(iter(byid.values())) if len(byid)==1 else None)
@@ -334,12 +408,13 @@ async def process_batch(conn, client, token, jobs, discovery_budget):
                     await finish(conn,job,token,error="youtube_channel_not_verified",http_status=200)
                     continue
                 st=ch.get("statistics",{})
-                result={"id":ch["id"],"name":ch.get("snippet",{}).get("title"),
+                pairs.append((job,{"id":ch["id"],"name":ch.get("snippet",{}).get("title"),
                     "followers":None if st.get("hiddenSubscriberCount") else integer(st.get("subscriberCount")),
                     "median":None,"engagement":None,"source":"youtube_data_api",
-                    "discovery_links":links_from_public_text(ch.get("snippet",{}).get("description"))}
-                ok=await finish(conn,job,token,result=result,http_status=200)
-                stored+=1; positive+=int(ok)
+                    "discovery_links":links_from_public_text(ch.get("snippet",{}).get("description"))}))
+            positive+=await finish_many(conn,token,pairs)
+            stored+=len(pairs)
+            for _,result in pairs:
                 added+=await enqueue_social_links(conn,result)
         except CollectionError as exc:
             auth_failed |= exc.status in (401,403)

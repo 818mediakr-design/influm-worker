@@ -218,8 +218,9 @@ def wd_identity_query(platform, handles):
     return f"""{WD_PREFIXES}
 SELECT ?item ?handle ?statement WHERE {{
  VALUES ?handle {{ {values} }}
+ ?statement ps:{prop} ?handle .
  ?item p:{prop} ?statement .
- ?statement ps:{prop} ?handle ; wikibase:rank ?rank .
+ ?statement wikibase:rank ?rank .
  FILTER(?rank != wikibase:DeprecatedRank)
  FILTER NOT EXISTS {{ ?statement pq:P582 ?end }}
 }}"""
@@ -239,15 +240,17 @@ SELECT ?item ?handle ?statement ?metricstatement ?followers ?date ?precision ?re
  VALUES (?item ?handle ?statement) {{ {" ".join(rows)} }}
  {{
    ?statement pq:P3744 ?followers ; pq:P585 ?date ; pqv:P585 ?dv ; prov:wasDerivedFrom ?ref .
+   ?dv wikibase:timePrecision ?precision .
+   ?ref pr:P854 ?refurl .
    BIND(?statement AS ?metricstatement)
  }} UNION {{
    ?item p:P8687 ?metricstatement .
    ?metricstatement ps:P8687 ?followers ; pq:{prop} ?handle ; pq:P585 ?date ;
      pqv:P585 ?dv ; prov:wasDerivedFrom ?ref ; wikibase:rank ?metricrank .
    FILTER(?metricrank != wikibase:DeprecatedRank)
+   ?dv wikibase:timePrecision ?precision .
+   ?ref pr:P854 ?refurl .
  }}
- ?dv wikibase:timePrecision ?precision .
- ?ref pr:P854 ?refurl .
 }}"""
 
 async def wikidata_lookup(client, platform, handles):
