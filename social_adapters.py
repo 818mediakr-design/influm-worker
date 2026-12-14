@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from typing import Optional
 import re
 import httpx
+from urllib.parse import urlsplit
 
 IG_NAME = re.compile(r"[A-Za-z0-9._]{1,30}")
 TT_NAME = re.compile(r"[A-Za-z0-9._]{1,24}")
@@ -38,6 +39,32 @@ def checked_name(value, pattern):
         raise ProviderError("invalid_username")
     return name
 
+# Long opaque strings that look like Meta/Instagram tokens (EAA..., IGAA..., IGQ...).
+_TOKEN_LIKE = re.compile(r"\b(?:EAA|IGAA|IGQ)[A-Za-z0-9_\-]{10,}|\b[A-Za-z0-9_\-]{60,}\b")
+
+def mask_secret(text, token=None):
+    """Remove the access token and anything token-shaped before printing."""
+    text = str(text)
+    if isinstance(token, str) and token.strip():
+        text = text.replace(token.strip(), "***")
+    return _TOKEN_LIKE.sub("***", text)
+
+def meta_error_fields(response):
+    try:
+        err = response.json().get("error", {})
+    except (ValueError, AttributeError):
+        return None, None, "non_json_error_body"
+    if not isinstance(err, dict):
+        return None, None, "unexpected_error_body"
+    return err.get("code"), err.get("error_subcode"), err.get("message")
+
+def log_meta_error(response, token, url=""):
+    """Print code, error_subcode and the full message; never the token or query string."""
+    code, sub, msg = meta_error_fields(response)
+    path = urlsplit(url).path if url else ""
+    print(mask_secret(f"[META] api_error http={response.status_code} path={path} "
+                      f"code={code} error_subcode={sub} message={msg}", token), flush=True)
+
 async def request_json(client, url, *, token, params):
     if not isinstance(token, str) or not token.strip():
         raise ProviderError("credentials_missing")
@@ -48,6 +75,7 @@ async def request_json(client, url, *, token, params):
         raise ProviderError(type(exc).__name__) from None
     if r.status_code != 200:
         if url.startswith("https://graph.facebook.com/"):
+            log_meta_error(r, token, url)
             try:
                 code=r.json().get("error",{}).get("code")
                 if code in (4,17,32,613,80004,80005):

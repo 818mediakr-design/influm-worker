@@ -6,7 +6,7 @@ Repeats 40-handle batches inside a 15-minute budget, bounded by the rolling
 import asyncio,os,uuid,re
 import asyncpg,httpx
 from influm_worker import DATABASE_URL,validate_target
-from social_adapters import instagram_business_discovery,ProviderError,public_profile_link
+from social_adapters import instagram_business_discovery,ProviderError,public_profile_link,mask_secret,log_meta_error
 from social_public_worker import CLAIM,save_free,retry
 
 BATCH=40
@@ -29,6 +29,36 @@ async def reserve(conn):
 async def release(conn,token):
     await conn.execute("UPDATE influm_worker.collection_jobs SET status='retry',next_run_at=now()+interval '15 minutes',lease_token=NULL,lease_until=NULL,updated_at=now() WHERE lease_token=$1 AND status='running'",token)
 
+async def meta_preflight(conn,client,key,ident,version):
+    """Startup diagnostics: granted permission names and whether the IG account is readable.
+    Uses the same request caps as collection; prints no token."""
+    base="https://graph.facebook.com/"+version+"/"
+    hdr={"Authorization":"Bearer "+key}
+    if not await reserve(conn):
+        print("[META] preflight skipped: request cap reached",flush=True);return
+    try:
+        r=await client.get(base+"me/permissions",headers=hdr,timeout=20)
+        if r.status_code==200:
+            data=r.json().get("data",[])
+            granted=sorted(p.get("permission") for p in data if isinstance(p,dict) and p.get("status")=="granted" and isinstance(p.get("permission"),str))
+            print("[META] preflight permissions granted="+(",".join(granted) or "(none)"),flush=True)
+        else:
+            log_meta_error(r,key,base+"me/permissions")
+    except (httpx.HTTPError,ValueError,AttributeError) as e:
+        print(mask_secret(f"[META] preflight permissions request_failed={type(e).__name__}",key),flush=True)
+    if not await reserve(conn):
+        print("[META] preflight account check skipped: request cap reached",flush=True);return
+    try:
+        r=await client.get(base+ident,params={"fields":"id,username"},headers=hdr,timeout=20)
+        if r.status_code==200:
+            d=r.json()
+            print(mask_secret(f"[META] preflight account ok id={d.get('id')} username={d.get('username')}",key),flush=True)
+        else:
+            print("[META] preflight account failed",flush=True)
+            log_meta_error(r,key,base+ident)
+    except (httpx.HTTPError,ValueError,AttributeError) as e:
+        print(mask_secret(f"[META] preflight account request_failed={type(e).__name__}",key),flush=True)
+
 async def main():
     key=os.getenv("META_ACCESS_TOKEN","").strip();ident=os.getenv("META_IG_BUSINESS_ID","").strip();version=os.getenv("META_GRAPH_VERSION","").strip()
     if not key or not ident or not version:
@@ -39,6 +69,8 @@ async def main():
     loop=asyncio.get_running_loop();deadline=loop.time()+RUN_SECONDS
     stored=attempts=claimed=batches=0;stop_reason="queue_empty"
     try:
+        async with httpx.AsyncClient(follow_redirects=False,timeout=20) as diag:
+            await meta_preflight(conn,diag,key,ident,version)
         cooldown=await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.free_run_state WHERE key='meta_cooldown' AND last_run_at>now()-interval '1 hour')")
         if cooldown:print("[META] rate/auth cooldown",flush=True);return
         async with httpx.AsyncClient(follow_redirects=False,timeout=20) as client:

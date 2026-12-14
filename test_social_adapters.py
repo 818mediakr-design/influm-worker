@@ -119,5 +119,48 @@ class WikidataSplitTests(unittest.TestCase):
         import social_public_worker
         self.assertEqual(social_public_worker.FRESH_DAYS,365)
 
+
+class MetaDiagnosticsTests(unittest.TestCase):
+    TOKEN="EAAB"+"x"*120
+    def run_meta(self,handler):
+        import asyncio,httpx,io,contextlib
+        from social_adapters import instagram_business_discovery,ProviderError
+        out=io.StringIO()
+        async def go():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+                try: await instagram_business_discovery(c,"example",ig_business_id="17841470812035461",access_token=self.TOKEN,graph_version="v27.0")
+                except ProviderError as e: return e
+        with contextlib.redirect_stdout(out): err=asyncio.run(go())
+        return err,out.getvalue()
+    def test_error_fields_printed_and_token_masked(self):
+        import httpx
+        def handler(req):
+            self.assertNotIn(self.TOKEN,str(req.url))
+            return httpx.Response(403,json={"error":{"code":10,"error_subcode":2207050,
+                "message":"(#10) Application does not have permission for this action token="+self.TOKEN}})
+        err,log=self.run_meta(handler)
+        self.assertEqual(str(err),"meta_auth_or_permission_10")
+        self.assertIn("code=10",log); self.assertIn("error_subcode=2207050",log)
+        self.assertIn("(#10) Application does not have permission for this action",log)
+        self.assertNotIn(self.TOKEN,log); self.assertNotIn("EAAB",log)
+    def test_preflight_lists_only_granted(self):
+        import asyncio,httpx,io,contextlib,meta_follower_worker as m
+        def handler(req):
+            if req.url.path.endswith("/me/permissions"):
+                return httpx.Response(200,json={"data":[{"permission":"instagram_basic","status":"granted"},
+                    {"permission":"pages_read_engagement","status":"declined"}]})
+            return httpx.Response(400,json={"error":{"code":100,"error_subcode":33,"message":"Unsupported get request."}})
+        async def allow(conn): return True
+        m.reserve=allow
+        out=io.StringIO()
+        async def go():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+                await m.meta_preflight(None,c,self.TOKEN,"17841470812035461","v27.0")
+        with contextlib.redirect_stdout(out): asyncio.run(go())
+        log=out.getvalue()
+        self.assertIn("granted=instagram_basic\n",log); self.assertNotIn("pages_read_engagement",log)
+        self.assertIn("preflight account failed",log); self.assertIn("error_subcode=33",log)
+        self.assertIn("Unsupported get request.",log); self.assertNotIn(self.TOKEN,log)
+
 if __name__=="__main__":
     unittest.main()
