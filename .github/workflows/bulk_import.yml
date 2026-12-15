@@ -10,6 +10,10 @@ on:
         description: "all = YouTube queue + Wikidata, links = queue Instagram/TikTok links from YouTube descriptions, ids = Wikidata account IDs of notable people (world chart)"
         required: false
         default: "all"
+      platforms:
+        description: "step=ids only: comma list of youtube,instagram,tiktok"
+        required: false
+        default: "youtube,instagram,tiktok"
       fresh_days:
         description: "Wikidata follower observations up to this many days old"
         required: false
@@ -30,5 +34,6 @@ jobs:
           BULK_WRITE: ${{ github.event.inputs.write }}
           BULK_FRESH_DAYS: ${{ github.event.inputs.fresh_days }}
           BULK_STEP: ${{ github.event.inputs.step }}
+          BULK_ID_PLATFORMS: ${{ github.event.inputs.platforms }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
         run: python bulk_import.py

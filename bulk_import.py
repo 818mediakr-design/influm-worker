@@ -127,6 +127,7 @@ SELECT ?item ?h ?sl ?ko ?en WHERE {{
    VALUES ?t {{ {ID_TYPES} }}
    ?item wdt:{prop} ?h ; wdt:P31 ?t ; wikibase:sitelinks ?sl .
    FILTER(?sl >= 3)
+   FILTER NOT EXISTS {{ ?item wdt:P570 ?died }}
  }} ORDER BY DESC(?sl) ?item LIMIT {size} OFFSET {offset} }}
  OPTIONAL {{ ?item rdfs:label ?ko FILTER(lang(?ko)="ko") }}
  OPTIONAL {{ ?item rdfs:label ?en FILTER(lang(?en)="en") }}
@@ -136,12 +137,16 @@ async def wikidata_ids(conn, client, platform):
     """Public Wikidata (CC0) account identifiers for notable people/music acts, ordered by
     sitelink count (fame proxy). Instagram/TikTok: identity rows with no follower count.
     YouTube: channel IDs queued so the normal worker fills subscriber counts."""
-    prop, rows, offset, size = ID_PROPS[platform], [], 0, 4000
+    prop, rows, offset, size = ID_PROPS[platform], [], 0, 2000
     while offset < ID_TOP + 4000:
-        try:
-            page = await wikidata_query(client, ids_query(prop, offset, size))
-        except Exception as exc:
-            print(f"[BULK] ids {platform} offset={offset} error={type(exc).__name__}", flush=True); break
+        page = None
+        for attempt in range(3):
+            try:
+                page = await wikidata_query(client, ids_query(prop, offset, size)); break
+            except Exception as exc:
+                print(f"[BULK] ids {platform} offset={offset} attempt={attempt+1} error={type(exc).__name__}", flush=True)
+                await asyncio.sleep(20)
+        if page is None: break
         rows += page
         print(f"[BULK] ids {platform} offset={offset} rows={len(page)}", flush=True)
         if len(page) < size: break
@@ -194,7 +199,7 @@ async def main():
     try:
         async with httpx.AsyncClient() as client:
             if os.environ.get("BULK_STEP") == "ids":
-                for p in ("youtube", "instagram", "tiktok"):
+                for p in os.environ.get("BULK_ID_PLATFORMS", "youtube,instagram,tiktok").split(","):
                     await wikidata_ids(conn, client, p)
                 return
             if os.environ.get("BULK_STEP") == "links":
