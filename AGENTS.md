@@ -56,6 +56,7 @@
 - `collection_jobs` — 대기열(`provider`: `direct`=YouTube, `wikidata_public`, `apify_metrics`=비활성·blocked). 상태 `pending`/`running`/`retry`/`completed`/`blocked`.
 - `world_members` — 월드 차트 소속 계정(platform, key, name, fame=sitelinks, added, excluded, source, qid). `excluded=true`는 월드 차트에서 숨김(정치인). `added=true`는 월드 가져오기로만 생긴 행이라 한국 랭킹(`influm_follower_rows`)에서 제외된다. 월드 차트는 `public.influm_world_rows()`(팔로워 순 → 인지도 순, 플랫폼별 최대 10,000개)로 읽는다. 10,000개를 넘는 회원은 예비로 남아 팔로워가 확인되면 순위에 들어온다. 2026-12-16 현재 세 플랫폼 모두 10,000개(TikTok은 `min_sitelinks=1`로 3,602개 추가).
 - `social_source_observations`, `social_metric_observations`, `social_discovery_cursor`, `discovery_edges`, `canonical_id_aliases`, `meta_request_log`, `free_run_state`, `social_metric_budget`.
+- `rpc_cache` — 공개 순위 함수(`influm_follower_rows`, `influm_world_rows`)의 미리 계산한 결과. pg_cron `influm-rpc-cache-refresh`가 하루 2번(03:10·15:10 KST, 사용자 결정) `influm_worker.refresh_rpc_cache()`로 갱신한다. 계산 본체는 `influm_worker.build_follower_rows()`·`build_world_rows()`(약 3초, anon 3초 제한 때문에 직접 호출 금지). 가져오기·정리 작업 직후 바로 반영하려면 `select influm_worker.refresh_rpc_cache();`를 실행한다.
 - 사이트 방문 기록(`daily_visits`, `visit_log`)은 사이트 쪽 기능이다. 수집기와 무관하다.
 
 ## 4. 현황 (2026-12-15)
