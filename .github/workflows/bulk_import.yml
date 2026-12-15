@@ -14,6 +14,10 @@ on:
         description: "step=ids only: comma list of youtube,instagram,tiktok"
         required: false
         default: "youtube,instagram,tiktok"
+      min_sitelinks:
+        description: "step=ids only: minimum Wikipedia language editions (notability)"
+        required: false
+        default: "3"
       fresh_days:
         description: "Wikidata follower observations up to this many days old"
         required: false
@@ -35,5 +39,6 @@ jobs:
           BULK_FRESH_DAYS: ${{ github.event.inputs.fresh_days }}
           BULK_STEP: ${{ github.event.inputs.step }}
           BULK_ID_PLATFORMS: ${{ github.event.inputs.platforms }}
+          BULK_ID_MIN_SL: ${{ github.event.inputs.min_sitelinks }}
           YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
         run: python bulk_import.py

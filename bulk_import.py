@@ -114,6 +114,7 @@ ID_PROPS = {"instagram": "P2003", "tiktok": "P7085", "youtube": "P2397"}
 ID_RE = {"instagram": re.compile(r"^[a-z0-9._]{1,30}$"), "tiktok": re.compile(r"^[a-z0-9._]{2,24}$"),
          "youtube": re.compile(r"^UC[A-Za-z0-9_-]{22}$")}
 ID_TOP = int(os.environ.get("BULK_ID_TOP", "12000"))
+ID_MIN_SL = int(os.environ.get("BULK_ID_MIN_SL", "3"))
 # people and music acts only (no places, institutions, brands)
 ID_TYPES = "wd:Q5 wd:Q215380 wd:Q9212979 wd:Q5741069 wd:Q2088357"
 
@@ -126,8 +127,9 @@ SELECT ?item ?h ?sl ?ko ?en WHERE {{
  {{ SELECT ?item ?h ?sl WHERE {{
    VALUES ?t {{ {ID_TYPES} }}
    ?item wdt:{prop} ?h ; wdt:P31 ?t ; wikibase:sitelinks ?sl .
-   FILTER(?sl >= 3)
+   FILTER(?sl >= {ID_MIN_SL})
    FILTER NOT EXISTS {{ ?item wdt:P570 ?died }}
+   FILTER NOT EXISTS {{ VALUES ?o {{ wd:Q82955 wd:Q372436 wd:Q193391 }} ?item wdt:P106 ?o }}
  }} ORDER BY DESC(?sl) ?item LIMIT {size} OFFSET {offset} }}
  OPTIONAL {{ ?item rdfs:label ?ko FILTER(lang(?ko)="ko") }}
  OPTIONAL {{ ?item rdfs:label ?en FILTER(lang(?en)="en") }}
