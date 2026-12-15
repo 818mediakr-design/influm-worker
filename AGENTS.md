@@ -42,7 +42,7 @@
 | `run-discovery` | `discovery_worker.py` | YouTube 설명란·공개 디렉터리 링크에서 후보 발견 | `DATABASE_URL`, `YOUTUBE_API_KEY` |
 | `run-meta-followers` | `meta_follower_worker.py` | Instagram 비즈니스 조회 API. 오류 시 1시간 휴식(`free_run_state` 키 `meta_cooldown`) | `DATABASE_URL`, `META_ACCESS_TOKEN`, `META_IG_BUSINESS_ID`, `META_GRAPH_VERSION` |
 
-- `.github/workflows/bulk_import.yml` — 수동 전용 "INFLUM bulk import"(`bulk_import.py`). 입력 `write=0`(건수만 출력, 기본) / `1`(DB 기록), `fresh_days`(기본 365). 하는 일:
+- `.github/workflows/bulk_import.yml` — 수동 전용 "INFLUM bulk import"(`bulk_import.py`). 입력 `write=0`(건수만 출력, 기본) / `1`(DB 기록), `fresh_days`(기본 365), `step`(`all` 기본 / `links`). `step=links`는 수집된 YouTube 채널 설명란 전체(channels.list, 50개당 1단위)에서 Instagram·TikTok 프로필 주소를 찾아 대기열에 넣는다(2026-12-15 실행: 채널 12,310개에서 TikTok 171·Instagram 663개 발견, 신규 TikTok 20·Instagram 94 — TikTok 확보 수단으로는 수율이 낮음). `step=all`이 하는 일:
   - `data/youtube_missing_counts.json`의 구독자 수 빈 채널을 YouTube 대기열에 추가
   - Wikidata 팔로워 기록을 한 번에 훑어 Instagram·TikTok 추가
 - `.github/workflows/supabase-migrate.yml` — 비밀값이 없어 현재 아무것도 반영하지 않는다.
