@@ -187,6 +187,8 @@ async def wikidata_ids(conn, client, platform):
             await world(conn, platform, picked, set(new) | {r['k'] for r in await conn.fetch("SELECT profile_key k FROM influm_worker.collection_jobs WHERE platform='youtube' AND priority=75 AND profile_key = ANY($1)", keys)})
         return
     known = {r["u"] for r in await conn.fetch("SELECT lower(username) u FROM influm_worker.profiles_v31 WHERE platform=$1", platform)}
+    # accounts already in the Korean collection queue are not world-only (keep them on the Korean chart)
+    queued = {r["u"] for r in await conn.fetch("SELECT lower(ltrim(profile_key,'@')) u FROM influm_worker.collection_jobs WHERE platform=$1", platform)}
     new = [x for x in picked if x[2] not in known]
     print(f"[BULK] ids {platform} statements={len(rows)} usable={len(picked)} already={len(picked)-len(new)} new={len(new)} top5={[x[3] for x in picked[:5]]}", flush=True)
     if not WRITE: return
@@ -196,7 +198,7 @@ async def wikidata_ids(conn, client, platform):
       VALUES ($1,$2,NULL,$3,$4,$5,NULL,$6::jsonb) ON CONFLICT(platform,username) DO NOTHING""",
       [("inf_"+hashlib.sha256((platform+":"+h).encode()).hexdigest()[:20], platform, h, n, url(h),
         json.dumps([{"source": "wikidata", "qid": q, "sitelinks": sl}])) for sl, q, h, n, _ in new])
-    await world(conn, platform, picked, {x[2] for x in new})
+    await world(conn, platform, picked, {x[2] for x in new if x[2] not in queued})
     print(f"[BULK] ids {platform} inserted={len(new)}", flush=True)
 
 async def world(conn, platform, picked, added):
