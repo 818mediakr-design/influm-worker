@@ -61,4 +61,5 @@
 - YouTube: 약 6,400개 채널, 매일 수백 개 증가. 가장 안정적인 경로.
 - Instagram: Meta 수집 중단. 토큰은 Meta 시스템 사용자 `influm-collector`(만료 없음)로 교체 완료(권한 6개 확인). 수집용 Instagram 프로필이 Meta 계정 무결성 제한을 받아 할당 불가 → 제한 해제 또는 다른 프로페셔널 계정으로 `META_IG_BUSINESS_ID` 교체 필요. 대기열 약 8,335개.
 - TikTok: Wikidata 확인 계정만. 다른 사람 팔로워 수를 주는 무료 공식 API는 없다.
+- 2026-12-15 수동 시드: 위키백과 "가장 많이 팔로우된 계정" 목록(CC BY-SA)에서 TikTok 상위 50·Instagram 상위 50을 `profiles_v31`에 반영(`supabase/migrations/20261215150000_manual_seed_top_tiktok_instagram.sql`). 수동 수집 출처 원칙: 위키백과·공식 발표·언론 기사만, 다른 랭킹 사이트 목록 통째 복제와 플랫폼 페이지 자동 열람은 금지.
 - Wikidata 전체를 훑어도 팔로워 기록은 Instagram 151개·TikTok 69개(10년 기준)뿐이라 대량 확보 수단이 아니다.
