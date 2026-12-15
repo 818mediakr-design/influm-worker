@@ -59,8 +59,32 @@ async def meta_preflight(conn,client,key,ident,version):
     except (httpx.HTTPError,ValueError,AttributeError) as e:
         print(mask_secret(f"[META] preflight account request_failed={type(e).__name__}",key),flush=True)
 
+async def linked_ig_ids(client,key,version):
+    """Instagram professional accounts reachable with this token via its assigned Facebook Pages."""
+    try:
+        r=await client.get(f"https://graph.facebook.com/{version}/me/accounts",params={"fields":"instagram_business_account{id,username}","limit":"50","access_token":key})
+        if r.status_code!=200:
+            log_meta_error(r,key,"me/accounts");return []
+        out=[]
+        for page in (r.json().get("data") or []):
+            ig=page.get("instagram_business_account") or {}
+            if re.fullmatch(r"[0-9]{1,30}",str(ig.get("id",""))):out.append((str(ig["id"]),str(ig.get("username",""))))
+        return out
+    except (httpx.HTTPError,ValueError,AttributeError) as e:
+        print(mask_secret(f"[META] linked account lookup failed={type(e).__name__}",key),flush=True);return []
+
 async def main():
     key=os.getenv("META_ACCESS_TOKEN","").strip();ident=os.getenv("META_IG_BUSINESS_ID","").strip();version=os.getenv("META_GRAPH_VERSION","").strip()
+    if key and version and re.fullmatch(r"v[0-9]{1,2}\.0",version):
+        # Use the configured account only if this token can still reach it; otherwise switch to any
+        # Instagram professional account linked to a Page assigned to the token (no secret change needed).
+        async with httpx.AsyncClient(follow_redirects=False,timeout=20) as c:
+            linked=await linked_ig_ids(c,key,version)
+        if linked and ident not in {i for i,_ in linked}:
+            print(mask_secret(f"[META] configured account unreachable; using linked account username={linked[0][1]}",key),flush=True)
+            ident=linked[0][0]
+        elif linked:
+            print(f"[META] linked accounts={len(linked)}",flush=True)
     if not key or not ident or not version:
         print("[META] credentials not configured; zero calls",flush=True);return
     if not re.fullmatch(r"[0-9]{1,30}",ident) or not re.fullmatch(r"v[0-9]{1,2}\.0",version):
