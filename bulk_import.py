@@ -181,7 +181,7 @@ async def wikidata_ids(conn, client, platform):
                 await conn.execute("""INSERT INTO influm_worker.collection_jobs(platform,profile_key,source_url,provider,priority)
                   SELECT 'youtube',k,'https://www.youtube.com/channel/'||k,'direct',75 FROM unnest($1::text[]) k
                   WHERE NOT EXISTS (SELECT 1 FROM influm_worker.collection_jobs j WHERE j.platform='youtube' AND j.profile_key=k)""", new)
-            await world(conn, platform, picked, set(new))
+            await world(conn, platform, picked, set(new) | {r['k'] for r in await conn.fetch("SELECT profile_key k FROM influm_worker.collection_jobs WHERE platform='youtube' AND priority=75 AND profile_key = ANY($1)", keys)})
         return
     known = {r["u"] for r in await conn.fetch("SELECT lower(username) u FROM influm_worker.profiles_v31 WHERE platform=$1", platform)}
     new = [x for x in picked if x[2] not in known]
@@ -200,7 +200,7 @@ async def world(conn, platform, picked, added):
     """WORLD chart membership. added=True rows exist only because of this import (hidden from the Korean chart)."""
     await conn.executemany("""INSERT INTO influm_worker.world_members(platform,key,name,fame,added,source,qid)
       VALUES ($1,$2,$3,$4,$5,'wikidata_ids',$6)
-      ON CONFLICT (platform,key) DO UPDATE SET name=coalesce(excluded.name,world_members.name), fame=greatest(excluded.fame,world_members.fame)""",
+      ON CONFLICT (platform,key) DO UPDATE SET name=coalesce(excluded.name,world_members.name), fame=greatest(excluded.fame,world_members.fame), added=world_members.added OR excluded.added""",
       [(platform, h, n, sl, h in added, q) for sl, q, h, n in picked])
     print(f"[BULK] ids {platform} world_members={len(picked)} added={len(added)}", flush=True)
 
