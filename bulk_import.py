@@ -107,7 +107,7 @@ async def youtube_links(conn, client):
                 if t and (t[0], t[1]) not in found:
                     found.add((t[0], t[1]))
                     if WRITE:
-                        await enqueue(conn, t[0], t[1], t[2], src, "description_link", counts)
+                        await enqueue(conn, t[0], t[1], t[2], None, None, counts)
     print(f"[BULK] links channels={len(ids)} api_calls={calls} found_tiktok={sum(1 for p,_ in found if p=='tiktok')} found_instagram={sum(1 for p,_ in found if p=='instagram')} queued={dict(counts)}", flush=True)
 
 async def main():
