@@ -176,10 +176,12 @@ async def wikidata_ids(conn, client, platform):
             UNION SELECT profile_key FROM influm_worker.collection_jobs WHERE platform='youtube' AND profile_key = ANY($1)""", keys)}
         new = [h for h in keys if h not in known]
         print(f"[BULK] ids youtube statements={len(rows)} usable={len(picked)} new_jobs={len(new)} top5={[n for *_, n in picked[:5]]}", flush=True)
-        if WRITE and new:
-            await conn.execute("""INSERT INTO influm_worker.collection_jobs(platform,profile_key,source_url,provider,priority)
-              SELECT 'youtube',k,'https://www.youtube.com/channel/'||k,'direct',75 FROM unnest($1::text[]) k
-              WHERE NOT EXISTS (SELECT 1 FROM influm_worker.collection_jobs j WHERE j.platform='youtube' AND j.profile_key=k)""", new)
+        if WRITE:
+            if new:
+                await conn.execute("""INSERT INTO influm_worker.collection_jobs(platform,profile_key,source_url,provider,priority)
+                  SELECT 'youtube',k,'https://www.youtube.com/channel/'||k,'direct',75 FROM unnest($1::text[]) k
+                  WHERE NOT EXISTS (SELECT 1 FROM influm_worker.collection_jobs j WHERE j.platform='youtube' AND j.profile_key=k)""", new)
+            await world(conn, platform, picked, set(new))
         return
     known = {r["u"] for r in await conn.fetch("SELECT lower(username) u FROM influm_worker.profiles_v31 WHERE platform=$1", platform)}
     new = [x for x in picked if x[2] not in known]
@@ -191,7 +193,16 @@ async def wikidata_ids(conn, client, platform):
       VALUES ($1,$2,NULL,$3,$4,$5,NULL,$6::jsonb) ON CONFLICT(platform,username) DO NOTHING""",
       [("inf_"+hashlib.sha256((platform+":"+h).encode()).hexdigest()[:20], platform, h, n, url(h),
         json.dumps([{"source": "wikidata", "qid": q, "sitelinks": sl}])) for sl, q, h, n in new])
+    await world(conn, platform, picked, {h for _, _, h, _ in new})
     print(f"[BULK] ids {platform} inserted={len(new)}", flush=True)
+
+async def world(conn, platform, picked, added):
+    """WORLD chart membership. added=True rows exist only because of this import (hidden from the Korean chart)."""
+    await conn.executemany("""INSERT INTO influm_worker.world_members(platform,key,name,fame,added,source,qid)
+      VALUES ($1,$2,$3,$4,$5,'wikidata_ids',$6)
+      ON CONFLICT (platform,key) DO UPDATE SET name=coalesce(excluded.name,world_members.name), fame=greatest(excluded.fame,world_members.fame)""",
+      [(platform, h, n, sl, h in added, q) for sl, q, h, n in picked])
+    print(f"[BULK] ids {platform} world_members={len(picked)} added={len(added)}", flush=True)
 
 async def main():
     print(f"[BULK] mode={'write' if WRITE else 'dry-run'}", flush=True)
