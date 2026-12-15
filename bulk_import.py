@@ -160,24 +160,25 @@ async def wikidata_ids(conn, client, platform):
         h = r["h"]["value"].strip().lstrip("@")
         h = h if platform == "youtube" else h.lower()
         if not ID_RE[platform].match(h): continue
-        e = by_item.setdefault(q, {"h": set(), "sl": int(r["sl"]["value"]), "name": None})
+        e = by_item.setdefault(q, {"h": set(), "sl": int(r["sl"]["value"]), "name": None, "en": None})
         e["h"].add(h)
         e["name"] = e["name"] or (r.get("ko") or {}).get("value") or (r.get("en") or {}).get("value")
+        e["en"] = e["en"] or (r.get("en") or {}).get("value")
         by_handle.setdefault(h, set()).add(q)
     picked = []
     for q, e in by_item.items():
         if len(e["h"]) != 1: continue          # several accounts for one entity: ambiguous
         h = next(iter(e["h"]))
         if len(by_handle[h]) != 1: continue    # one account claimed by several entities
-        picked.append((e["sl"], q, h, e["name"]))
+        picked.append((e["sl"], q, h, e["name"], e["en"]))
     picked.sort(key=lambda x: (-x[0], x[1]))
     picked = picked[:ID_TOP]
     if platform == "youtube":
-        keys = [h for _, _, h, _ in picked]
+        keys = [h for _, _, h, *_ in picked]
         known = {r["k"] for r in await conn.fetch("""SELECT platform_user_id k FROM influm_worker.profiles_v31 WHERE platform='youtube' AND platform_user_id = ANY($1)
             UNION SELECT profile_key FROM influm_worker.collection_jobs WHERE platform='youtube' AND profile_key = ANY($1)""", keys)}
         new = [h for h in keys if h not in known]
-        print(f"[BULK] ids youtube statements={len(rows)} usable={len(picked)} new_jobs={len(new)} top5={[n for *_, n in picked[:5]]}", flush=True)
+        print(f"[BULK] ids youtube statements={len(rows)} usable={len(picked)} new_jobs={len(new)} top5={[x[3] for x in picked[:5]]}", flush=True)
         if WRITE:
             if new:
                 await conn.execute("""INSERT INTO influm_worker.collection_jobs(platform,profile_key,source_url,provider,priority)
@@ -187,23 +188,24 @@ async def wikidata_ids(conn, client, platform):
         return
     known = {r["u"] for r in await conn.fetch("SELECT lower(username) u FROM influm_worker.profiles_v31 WHERE platform=$1", platform)}
     new = [x for x in picked if x[2] not in known]
-    print(f"[BULK] ids {platform} statements={len(rows)} usable={len(picked)} already={len(picked)-len(new)} new={len(new)} top5={[n for *_, n in picked[:5]]}", flush=True)
+    print(f"[BULK] ids {platform} statements={len(rows)} usable={len(picked)} already={len(picked)-len(new)} new={len(new)} top5={[x[3] for x in picked[:5]]}", flush=True)
     if not WRITE: return
     url = (lambda h: "https://www.instagram.com/"+h+"/") if platform == "instagram" else (lambda h: "https://www.tiktok.com/@"+h)
     await conn.executemany("""INSERT INTO influm_worker.profiles_v31
       (canonical_id,platform,platform_user_id,username,display_name,profile_url,followers_count,external_links)
       VALUES ($1,$2,NULL,$3,$4,$5,NULL,$6::jsonb) ON CONFLICT(platform,username) DO NOTHING""",
       [("inf_"+hashlib.sha256((platform+":"+h).encode()).hexdigest()[:20], platform, h, n, url(h),
-        json.dumps([{"source": "wikidata", "qid": q, "sitelinks": sl}])) for sl, q, h, n in new])
-    await world(conn, platform, picked, {h for _, _, h, _ in new})
+        json.dumps([{"source": "wikidata", "qid": q, "sitelinks": sl}])) for sl, q, h, n, _ in new])
+    await world(conn, platform, picked, {x[2] for x in new})
     print(f"[BULK] ids {platform} inserted={len(new)}", flush=True)
 
 async def world(conn, platform, picked, added):
     """WORLD chart membership. added=True rows exist only because of this import (hidden from the Korean chart)."""
-    await conn.executemany("""INSERT INTO influm_worker.world_members(platform,key,name,fame,added,source,qid)
-      VALUES ($1,$2,$3,$4,$5,'wikidata_ids',$6)
-      ON CONFLICT (platform,key) DO UPDATE SET name=coalesce(excluded.name,world_members.name), fame=greatest(excluded.fame,world_members.fame), added=world_members.added OR excluded.added""",
-      [(platform, h, n, sl, h in added, q) for sl, q, h, n in picked])
+    await conn.executemany("""INSERT INTO influm_worker.world_members(platform,key,name,fame,added,source,qid,name_en)
+      VALUES ($1,$2,$3,$4,$5,'wikidata_ids',$6,$7)
+      ON CONFLICT (platform,key) DO UPDATE SET name=coalesce(excluded.name,world_members.name), name_en=coalesce(excluded.name_en,world_members.name_en),
+        fame=greatest(excluded.fame,world_members.fame), added=world_members.added OR excluded.added""",
+      [(platform, h, n, sl, h in added, q, en) for sl, q, h, n, en in picked])
     print(f"[BULK] ids {platform} world_members={len(picked)} added={len(added)}", flush=True)
 
 # Politicians and statespeople are kept off the WORLD chart (user decision 2026-12-16).
