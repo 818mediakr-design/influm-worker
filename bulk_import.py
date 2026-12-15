@@ -238,11 +238,32 @@ async def world_exclude(conn, client):
     if WRITE and hit:
         await conn.execute("UPDATE influm_worker.world_members SET excluded=true WHERE qid = ANY($1)", list(qids))
 
+async def world_names(conn, client):
+    """Fill missing English names of world members from Wikidata labels (wbgetentities, 50 ids per call)."""
+    from social_adapters import WD_AGENT
+    rows = await conn.fetch("SELECT DISTINCT qid FROM influm_worker.world_members WHERE name_en IS NULL AND qid ~ '^Q[0-9]+$' AND NOT excluded")
+    qids, names = [r["qid"] for r in rows], {}
+    for i in range(0, len(qids), 50):
+        r = await client.get("https://www.wikidata.org/w/api.php", params={"action": "wbgetentities", "ids": "|".join(qids[i:i+50]),
+            "props": "labels", "languages": "en", "format": "json"}, headers={"User-Agent": WD_AGENT}, timeout=30)
+        if r.status_code != 200:
+            print(f"[BULK] names http={r.status_code} stop at {i}", flush=True); break
+        for q, ent in (r.json().get("entities") or {}).items():
+            v = ((ent.get("labels") or {}).get("en") or {}).get("value")
+            if v: names[q] = v
+        await asyncio.sleep(1)
+    print(f"[BULK] names missing={len(qids)} found={len(names)}", flush=True)
+    if WRITE and names:
+        await conn.executemany("UPDATE influm_worker.world_members SET name_en=$2 WHERE qid=$1 AND name_en IS NULL", list(names.items()))
+
 async def main():
     print(f"[BULK] mode={'write' if WRITE else 'dry-run'}", flush=True)
     conn = await asyncpg.connect(DATABASE_URL, statement_cache_size=0, timeout=20, command_timeout=60)
     try:
         async with httpx.AsyncClient() as client:
+            if os.environ.get("BULK_STEP") == "names":
+                await world_names(conn, client)
+                return
             if os.environ.get("BULK_STEP") == "exclude":
                 await world_exclude(conn, client)
                 return
