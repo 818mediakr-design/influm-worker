@@ -11,7 +11,7 @@ from social_adapters import WD_PREFIXES, WD_PROPERTIES, wikidata_query, parse_wi
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 WRITE = os.environ.get("BULK_WRITE") == "1"
-FRESH_DAYS = 365
+FRESH_DAYS = int(os.environ.get("BULK_FRESH_DAYS", "365"))
 PAGE = 4000
 
 def sweep_query(prop, cutoff, offset):

@@ -6,6 +6,10 @@ on:
         description: "1 = write to DB, 0 = dry run (counts only)"
         required: true
         default: "0"
+      fresh_days:
+        description: "Wikidata follower observations up to this many days old"
+        required: false
+        default: "365"
 jobs:
   bulk:
     runs-on: ubuntu-latest
@@ -20,4 +24,5 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           BULK_WRITE: ${{ github.event.inputs.write }}
+          BULK_FRESH_DAYS: ${{ github.event.inputs.fresh_days }}
         run: python bulk_import.py
