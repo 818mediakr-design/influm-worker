@@ -19,7 +19,7 @@
 | 수집기 전체(워커·발견·소셜 지표·DB `influm_worker`) | Claude | INFLUM 운영·고도화는 Claude 담당 |
 | 그 밖의 파일 | 요청받은 AI | 다른 AI가 맡을 때는 사용자가 영역을 정하고, 작업 후 이 표에 추가한다 |
 
-사이트(influm.app) 코드는 `818mediakr-design/influm-web`의 `live-source` 브랜치에 있고, 그 저장소의 `CLAUDE.md`가 사이트 지도다.
+사이트(influm.app) 코드는 `818mediakr-design/influm-web`의 `live-source` 브랜치에 있고, 그 저장소의 `AGENTS.md`가 사이트 지도다.
 
 ## 1. 작업 규칙
 
