@@ -204,11 +204,42 @@ async def world(conn, platform, picked, added):
       [(platform, h, n, sl, h in added, q) for sl, q, h, n in picked])
     print(f"[BULK] ids {platform} world_members={len(picked)} added={len(added)}", flush=True)
 
+# Politicians and statespeople are kept off the WORLD chart (user decision 2026-12-16).
+EXCLUDE_OCCUPATIONS = "wd:Q82955 wd:Q372436 wd:Q193391"  # politician, statesperson, diplomat
+
+def exclude_query(prop):
+    return f"""PREFIX wd: <http://www.wikidata.org/entity/>
+PREFIX wdt: <http://www.wikidata.org/prop/direct/>
+SELECT DISTINCT ?item WHERE {{ VALUES ?o {{ {EXCLUDE_OCCUPATIONS} }} ?item wdt:P106 ?o ; wdt:{prop} ?h . }}"""
+
+async def world_exclude(conn, client):
+    qids = set()
+    for platform, prop in ID_PROPS.items():
+        for attempt in range(3):
+            try:
+                rows = await wikidata_query(client, exclude_query(prop)); break
+            except Exception as exc:
+                print(f"[BULK] exclude {platform} attempt={attempt+1} error={type(exc).__name__}", flush=True); rows = None
+                await asyncio.sleep(30)
+        if rows is None:
+            print(f"[BULK] exclude {platform} skipped", flush=True); continue
+        found = {r["item"]["value"].rsplit("/", 1)[-1] for r in rows}
+        qids |= found
+        print(f"[BULK] exclude {platform} politicians_with_account={len(found)}", flush=True)
+        await asyncio.sleep(5)
+    hit = await conn.fetchval("SELECT count(*) FROM influm_worker.world_members WHERE qid = ANY($1) AND NOT excluded", list(qids))
+    print(f"[BULK] exclude world_members_to_hide={hit}", flush=True)
+    if WRITE and hit:
+        await conn.execute("UPDATE influm_worker.world_members SET excluded=true WHERE qid = ANY($1)", list(qids))
+
 async def main():
     print(f"[BULK] mode={'write' if WRITE else 'dry-run'}", flush=True)
     conn = await asyncpg.connect(DATABASE_URL, statement_cache_size=0, timeout=20, command_timeout=60)
     try:
         async with httpx.AsyncClient() as client:
+            if os.environ.get("BULK_STEP") == "exclude":
+                await world_exclude(conn, client)
+                return
             if os.environ.get("BULK_STEP") == "ids":
                 for p in os.environ.get("BULK_ID_PLATFORMS", "youtube,instagram,tiktok").split(","):
                     await wikidata_ids(conn, client, p)

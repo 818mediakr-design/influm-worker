@@ -42,7 +42,7 @@
 | `run-discovery` | `discovery_worker.py` | YouTube 설명란·공개 디렉터리 링크에서 후보 발견 | `DATABASE_URL`, `YOUTUBE_API_KEY` |
 | `run-meta-followers` | `meta_follower_worker.py` | Instagram 비즈니스 조회 API. 오류 시 1시간 휴식(`free_run_state` 키 `meta_cooldown`) | `DATABASE_URL`, `META_ACCESS_TOKEN`, `META_IG_BUSINESS_ID`, `META_GRAPH_VERSION` |
 
-- `.github/workflows/bulk_import.yml` — 수동 전용 "INFLUM bulk import"(`bulk_import.py`). 입력 `write=0`(건수만 출력, 기본) / `1`(DB 기록), `fresh_days`(기본 365), `step`(`all` 기본 / `links` / `ids`), `platforms`(ids 전용). `step=links`는 수집된 YouTube 채널 설명란 전체(channels.list, 50개당 1단위)에서 Instagram·TikTok 프로필 주소를 찾아 대기열에 넣는다(2026-12-15 실행: 채널 12,310개에서 TikTok 171·Instagram 663개 발견, 신규 TikTok 20·Instagram 94 — TikTok 확보 수단으로는 수율이 낮음). `step=ids`는 월드 차트용: Wikidata에서 계정 ID가 있는 생존 인물·음악 그룹을 위키백과 언어판 수(sitelinks, 인지도) 순으로 플랫폼별 최대 12,000개 가져온다. YouTube는 채널 ID를 대기열(priority 75)에, Instagram·TikTok은 팔로워 없는 행으로 `profiles_v31`에 넣고, 모두 `world_members`에 기록한다(2026-12-16 실행).
+- `.github/workflows/bulk_import.yml` — 수동 전용 "INFLUM bulk import"(`bulk_import.py`). 입력 `write=0`(건수만 출력, 기본) / `1`(DB 기록), `fresh_days`(기본 365), `step`(`all` 기본 / `links` / `ids` / `exclude`), `platforms`(ids 전용). `step=links`는 수집된 YouTube 채널 설명란 전체(channels.list, 50개당 1단위)에서 Instagram·TikTok 프로필 주소를 찾아 대기열에 넣는다(2026-12-15 실행: 채널 12,310개에서 TikTok 171·Instagram 663개 발견, 신규 TikTok 20·Instagram 94 — TikTok 확보 수단으로는 수율이 낮음). `step=ids`는 월드 차트용: Wikidata에서 계정 ID가 있는 생존 인물·음악 그룹을 위키백과 언어판 수(sitelinks, 인지도) 순으로 플랫폼별 최대 12,000개 가져온다. YouTube는 채널 ID를 대기열(priority 75)에, Instagram·TikTok은 팔로워 없는 행으로 `profiles_v31`에 넣고, 모두 `world_members`에 기록한다(2026-12-16 실행). `step=exclude`는 직업이 정치인·정치가·외교관(P106)인 인물을 `world_members.excluded=true`로 숨긴다(월드 차트에서 정치인 제외, 사용자 결정).
 - `step=all`이 하는 일:
   - `data/youtube_missing_counts.json`의 구독자 수 빈 채널을 YouTube 대기열에 추가
   - Wikidata 팔로워 기록을 한 번에 훑어 Instagram·TikTok 추가
@@ -54,7 +54,7 @@
 
 - `profiles_v31` — 수집 결과(사이트 랭킹이 `public.influm_follower_rows`로 읽음). YouTube 키 `platform_user_id`(UC…), Instagram·TikTok 키 `username`.
 - `collection_jobs` — 대기열(`provider`: `direct`=YouTube, `wikidata_public`, `apify_metrics`=비활성·blocked). 상태 `pending`/`running`/`retry`/`completed`/`blocked`.
-- `world_members` — 월드 차트 소속 계정(platform, key, name, fame=sitelinks, added, source). `added=true`는 월드 가져오기로만 생긴 행이라 한국 랭킹(`influm_follower_rows`)에서 제외된다. 월드 차트는 `public.influm_world_rows()`(팔로워 순 → 인지도 순)로 읽는다.
+- `world_members` — 월드 차트 소속 계정(platform, key, name, fame=sitelinks, added, excluded, source, qid). `excluded=true`는 월드 차트에서 숨김(정치인). `added=true`는 월드 가져오기로만 생긴 행이라 한국 랭킹(`influm_follower_rows`)에서 제외된다. 월드 차트는 `public.influm_world_rows()`(팔로워 순 → 인지도 순)로 읽는다.
 - `social_source_observations`, `social_metric_observations`, `social_discovery_cursor`, `discovery_edges`, `canonical_id_aliases`, `meta_request_log`, `free_run_state`, `social_metric_budget`.
 - 사이트 방문 기록(`daily_visits`, `visit_log`)은 사이트 쪽 기능이다. 수집기와 무관하다.
 
