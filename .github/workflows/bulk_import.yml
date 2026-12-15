@@ -1,0 +1,23 @@
+name: INFLUM bulk import (manual)
+on:
+  workflow_dispatch:
+    inputs:
+      write:
+        description: "1 = write to DB, 0 = dry run (counts only)"
+        required: true
+        default: "0"
+jobs:
+  bulk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install asyncpg==0.30.0 httpx==0.28.1
+      - name: Bulk import
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BULK_WRITE: ${{ github.event.inputs.write }}
+        run: python bulk_import.py
