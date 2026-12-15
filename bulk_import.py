@@ -84,7 +84,7 @@ async def social(conn, client, platform):
 
 async def main():
     print(f"[BULK] mode={'write' if WRITE else 'dry-run'}", flush=True)
-    conn = await asyncpg.connect(DATABASE_URL)
+    conn = await asyncpg.connect(DATABASE_URL, statement_cache_size=0, timeout=20, command_timeout=60)
     try:
         await youtube(conn)
         async with httpx.AsyncClient() as client:
