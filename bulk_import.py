@@ -110,11 +110,93 @@ async def youtube_links(conn, client):
                         await enqueue(conn, t[0], t[1], t[2], None, None, counts)
     print(f"[BULK] links channels={len(ids)} api_calls={calls} found_tiktok={sum(1 for p,_ in found if p=='tiktok')} found_instagram={sum(1 for p,_ in found if p=='instagram')} queued={dict(counts)}", flush=True)
 
+ID_PROPS = {"instagram": "P2003", "tiktok": "P7085", "youtube": "P2397"}
+ID_RE = {"instagram": re.compile(r"^[a-z0-9._]{1,30}$"), "tiktok": re.compile(r"^[a-z0-9._]{2,24}$"),
+         "youtube": re.compile(r"^UC[A-Za-z0-9_-]{22}$")}
+ID_TOP = int(os.environ.get("BULK_ID_TOP", "12000"))
+# people and music acts only (no places, institutions, brands)
+ID_TYPES = "wd:Q5 wd:Q215380 wd:Q9212979 wd:Q5741069 wd:Q2088357"
+
+def ids_query(prop, offset, size):
+    return f"""{WD_PREFIXES}
+PREFIX wd: <http://www.wikidata.org/entity/>
+PREFIX wdt: <http://www.wikidata.org/prop/direct/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?item ?h ?sl ?ko ?en WHERE {{
+ {{ SELECT ?item ?h ?sl WHERE {{
+   VALUES ?t {{ {ID_TYPES} }}
+   ?item wdt:{prop} ?h ; wdt:P31 ?t ; wikibase:sitelinks ?sl .
+   FILTER(?sl >= 3)
+ }} ORDER BY DESC(?sl) ?item LIMIT {size} OFFSET {offset} }}
+ OPTIONAL {{ ?item rdfs:label ?ko FILTER(lang(?ko)="ko") }}
+ OPTIONAL {{ ?item rdfs:label ?en FILTER(lang(?en)="en") }}
+}}"""
+
+async def wikidata_ids(conn, client, platform):
+    """Public Wikidata (CC0) account identifiers for notable people/music acts, ordered by
+    sitelink count (fame proxy). Instagram/TikTok: identity rows with no follower count.
+    YouTube: channel IDs queued so the normal worker fills subscriber counts."""
+    prop, rows, offset, size = ID_PROPS[platform], [], 0, 4000
+    while offset < ID_TOP + 4000:
+        try:
+            page = await wikidata_query(client, ids_query(prop, offset, size))
+        except Exception as exc:
+            print(f"[BULK] ids {platform} offset={offset} error={type(exc).__name__}", flush=True); break
+        rows += page
+        print(f"[BULK] ids {platform} offset={offset} rows={len(page)}", flush=True)
+        if len(page) < size: break
+        offset += size
+        await asyncio.sleep(3)
+    by_item, by_handle = {}, {}
+    for r in rows:
+        q = r["item"]["value"].rsplit("/", 1)[-1]
+        h = r["h"]["value"].strip().lstrip("@")
+        h = h if platform == "youtube" else h.lower()
+        if not ID_RE[platform].match(h): continue
+        e = by_item.setdefault(q, {"h": set(), "sl": int(r["sl"]["value"]), "name": None})
+        e["h"].add(h)
+        e["name"] = e["name"] or (r.get("ko") or {}).get("value") or (r.get("en") or {}).get("value")
+        by_handle.setdefault(h, set()).add(q)
+    picked = []
+    for q, e in by_item.items():
+        if len(e["h"]) != 1: continue          # several accounts for one entity: ambiguous
+        h = next(iter(e["h"]))
+        if len(by_handle[h]) != 1: continue    # one account claimed by several entities
+        picked.append((e["sl"], q, h, e["name"]))
+    picked.sort(key=lambda x: (-x[0], x[1]))
+    picked = picked[:ID_TOP]
+    if platform == "youtube":
+        keys = [h for _, _, h, _ in picked]
+        known = {r["k"] for r in await conn.fetch("""SELECT platform_user_id k FROM influm_worker.profiles_v31 WHERE platform='youtube' AND platform_user_id = ANY($1)
+            UNION SELECT profile_key FROM influm_worker.collection_jobs WHERE platform='youtube' AND profile_key = ANY($1)""", keys)}
+        new = [h for h in keys if h not in known]
+        print(f"[BULK] ids youtube statements={len(rows)} usable={len(picked)} new_jobs={len(new)} top5={[n for *_, n in picked[:5]]}", flush=True)
+        if WRITE and new:
+            await conn.execute("""INSERT INTO influm_worker.collection_jobs(platform,profile_key,source_url,provider,priority)
+              SELECT 'youtube',k,'https://www.youtube.com/channel/'||k,'direct',75 FROM unnest($1::text[]) k
+              WHERE NOT EXISTS (SELECT 1 FROM influm_worker.collection_jobs j WHERE j.platform='youtube' AND j.profile_key=k)""", new)
+        return
+    known = {r["u"] for r in await conn.fetch("SELECT lower(username) u FROM influm_worker.profiles_v31 WHERE platform=$1", platform)}
+    new = [x for x in picked if x[2] not in known]
+    print(f"[BULK] ids {platform} statements={len(rows)} usable={len(picked)} already={len(picked)-len(new)} new={len(new)} top5={[n for *_, n in picked[:5]]}", flush=True)
+    if not WRITE: return
+    url = (lambda h: "https://www.instagram.com/"+h+"/") if platform == "instagram" else (lambda h: "https://www.tiktok.com/@"+h)
+    await conn.executemany("""INSERT INTO influm_worker.profiles_v31
+      (canonical_id,platform,platform_user_id,username,display_name,profile_url,followers_count,external_links)
+      VALUES ($1,$2,NULL,$3,$4,$5,NULL,$6::jsonb) ON CONFLICT(platform,username) DO NOTHING""",
+      [("inf_"+hashlib.sha256((platform+":"+h).encode()).hexdigest()[:20], platform, h, n, url(h),
+        json.dumps([{"source": "wikidata", "qid": q, "sitelinks": sl}])) for sl, q, h, n in new])
+    print(f"[BULK] ids {platform} inserted={len(new)}", flush=True)
+
 async def main():
     print(f"[BULK] mode={'write' if WRITE else 'dry-run'}", flush=True)
     conn = await asyncpg.connect(DATABASE_URL, statement_cache_size=0, timeout=20, command_timeout=60)
     try:
         async with httpx.AsyncClient() as client:
+            if os.environ.get("BULK_STEP") == "ids":
+                for p in ("youtube", "instagram", "tiktok"):
+                    await wikidata_ids(conn, client, p)
+                return
             if os.environ.get("BULK_STEP") == "links":
                 await youtube_links(conn, client)
                 return

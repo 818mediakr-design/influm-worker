@@ -7,7 +7,7 @@ on:
         required: true
         default: "0"
       step:
-        description: "all = YouTube queue + Wikidata, links = queue Instagram/TikTok links from YouTube descriptions"
+        description: "all = YouTube queue + Wikidata, links = queue Instagram/TikTok links from YouTube descriptions, ids = Wikidata account IDs of notable people (world chart)"
         required: false
         default: "all"
       fresh_days:
