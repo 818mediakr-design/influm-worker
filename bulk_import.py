@@ -6,7 +6,10 @@
 BULK_WRITE=1 writes; otherwise only counts are printed (dry run)."""
 import asyncio, hashlib, json, os
 from datetime import datetime, timezone, timedelta
-import asyncpg, httpx
+import asyncpg, httpx, re
+from collections import Counter
+from social_adapters import public_profile_link
+from discovery_worker import enqueue
 from social_adapters import WD_PREFIXES, WD_PROPERTIES, wikidata_query, parse_wikidata
 
 DATABASE_URL = os.environ["DATABASE_URL"]
@@ -82,12 +85,40 @@ async def social(conn, client, platform):
           WHERE platform=$1 AND lower(username)=$2 AND platform_user_id IS NULL
             AND median_view_count IS NULL AND engagement_rate IS NULL""", platform, h, c, d)
 
+LINK = re.compile(r"(?:https?://)?(?:www\.)?((?:tiktok\.com/@[A-Za-z0-9._]{2,24})|(?:instagram\.com/[A-Za-z0-9._]{1,30}))", re.I)
+
+async def youtube_links(conn, client):
+    """Read every collected YouTube channel's public description once (channels.list, 1 unit per 50)
+    and queue explicit Instagram/TikTok profile links as identities (no follower lookup)."""
+    key = os.environ["YOUTUBE_API_KEY"]
+    ids = [r["platform_user_id"] for r in await conn.fetch(
+        "SELECT DISTINCT platform_user_id FROM influm_worker.profiles_v31 WHERE platform='youtube' AND platform_user_id ~ '^UC[A-Za-z0-9_-]{22}$'")]
+    found, counts, calls = set(), Counter(), 0
+    for i in range(0, len(ids), 50):
+        r = await client.get("https://www.googleapis.com/youtube/v3/channels",
+            params={"part": "snippet", "id": ",".join(ids[i:i+50]), "maxResults": "50", "key": key}, timeout=20)
+        calls += 1
+        if r.status_code != 200:
+            print(f"[BULK] links youtube_http={r.status_code} stop", flush=True); break
+        for item in r.json().get("items", []):
+            src = "https://www.youtube.com/channel/" + item.get("id", "")
+            for m in LINK.findall(item.get("snippet", {}).get("description", "") or ""):
+                t = public_profile_link("https://www." + m.lower().rstrip("."))
+                if t and (t[0], t[1]) not in found:
+                    found.add((t[0], t[1]))
+                    if WRITE:
+                        await enqueue(conn, t[0], t[1], t[2], src, "description_link", counts)
+    print(f"[BULK] links channels={len(ids)} api_calls={calls} found_tiktok={sum(1 for p,_ in found if p=='tiktok')} found_instagram={sum(1 for p,_ in found if p=='instagram')} queued={dict(counts)}", flush=True)
+
 async def main():
     print(f"[BULK] mode={'write' if WRITE else 'dry-run'}", flush=True)
     conn = await asyncpg.connect(DATABASE_URL, statement_cache_size=0, timeout=20, command_timeout=60)
     try:
-        await youtube(conn)
         async with httpx.AsyncClient() as client:
+            if os.environ.get("BULK_STEP") == "links":
+                await youtube_links(conn, client)
+                return
+            await youtube(conn)
             for p in ("instagram", "tiktok"):
                 await social(conn, client, p)
     finally:
