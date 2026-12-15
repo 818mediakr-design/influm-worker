@@ -38,10 +38,16 @@ def target(url):
 async def enqueue(conn,p,key,url,source,kind,counts):
     provider="direct" if p=="youtube" else "wikidata_public"
     if not target(url): return
+    # the queue's row-level security only accepts UC… channel IDs for YouTube; @handle links are skipped, not fatal
+    if p=="youtube" and not CHANNEL_ID.fullmatch(key): counts["skipped"]+=1; return
     async with conn.transaction():
         if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.collection_jobs WHERE platform=$1 AND profile_key=$2)",p,key): return
         if p=="youtube" and await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.profiles_v31 WHERE platform='youtube' AND (platform_user_id=$1 OR lower(username)=lower($1)))",key): return
-        row=await conn.fetchval("INSERT INTO influm_worker.collection_jobs(platform,profile_key,source_url,provider,priority) VALUES($1,$2,$3,$4,65) ON CONFLICT DO NOTHING RETURNING id",p,key,url,provider)
+        try:
+            async with conn.transaction():
+                row=await conn.fetchval("INSERT INTO influm_worker.collection_jobs(platform,profile_key,source_url,provider,priority) VALUES($1,$2,$3,$4,65) ON CONFLICT DO NOTHING RETURNING id",p,key,url,provider)
+        except asyncpg.exceptions.InsufficientPrivilegeError:
+            counts["skipped"]+=1; return
         if row:
             counts[p]+=1
             if source and kind:
@@ -123,6 +129,6 @@ async def main():
             # Related channels are already collected by the ordinary YouTube worker.
             if await reserve(conn,"public_directory_daily",86400):
                 await directory_scan(conn,client,list(SEEDS)+sorted(bios),counts)
-            print(f"[DISCOVERY] new_youtube={counts['youtube']} new_instagram={counts['instagram']} new_tiktok={counts['tiktok']}",flush=True)
+            print(f"[DISCOVERY] new_youtube={counts['youtube']} new_instagram={counts['instagram']} new_tiktok={counts['tiktok']} skipped={counts['skipped']}",flush=True)
     finally:await conn.close()
 if __name__=="__main__":asyncio.run(main())
