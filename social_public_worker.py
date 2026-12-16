@@ -17,6 +17,7 @@ CHUNK = 15            # smaller VALUES lists keep WDQS well under its timeout
 DISCOVERY_PAGE = 300  # faster queue fill; cursor still prevents rediscovery
 FRESH_DAYS = 365      # follower observations up to one year old are used; observed date is stored
 PLATFORMS = ("instagram", "tiktok")
+WD_COOLDOWN_HOURS = 6  # rest after a Wikidata 429; recorded once in free_run_state, not per job
 CLAIM = """
 WITH due AS (
  SELECT id FROM influm_worker.collection_jobs
@@ -98,6 +99,12 @@ async def save(conn,job,token,entry):
         """,job["id"],token,None if count is not None and count>0 else "public_identity_only_metrics_unavailable")
     return True,count is not None and count>0
 
+async def wd_cooldown_active(conn):
+    return await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.free_run_state WHERE key='wikidata_cooldown' AND last_run_at>now()-make_interval(hours=>$1))",WD_COOLDOWN_HOURS)
+
+async def start_wd_cooldown(conn):
+    await conn.execute("INSERT INTO influm_worker.free_run_state(key,last_run_at) VALUES('wikidata_cooldown',now()) ON CONFLICT(key) DO UPDATE SET last_run_at=now()")
+
 async def discover(conn,client,platform):
     offset=await conn.fetchval("SELECT next_offset FROM influm_worker.social_discovery_cursor WHERE platform=$1",platform) or 0
     rows=await wikidata_discover(client,platform,offset,DISCOVERY_PAGE)
@@ -162,7 +169,9 @@ async def collect_platform(conn,client,platform,sources,wd_allowed=True):
                 observations=parse_wikidata(platform,rows)
             except ProviderError as exc:
                 wd_error=exc
-                if exc.status==429: wd_allowed=False
+                if exc.status==429:
+                    wd_allowed=False
+                    await start_wd_cooldown(conn)
                 print(f"[SOCIAL] platform={platform} source_error={exc}",flush=True)
         for j in chunk:
             name=j["profile_key"].lower(); entry=observations.get(name)
@@ -178,7 +187,16 @@ async def collect_platform(conn,client,platform,sources,wd_allowed=True):
                 verified+=int(ok);metrics+=int(has_count)
             else:
                 missing+=1
-                await retry(conn,j,token,str(wd_error) if wd_error else ("wikidata_http_429" if not wd_allowed else "free_follower_count_unavailable"),wd_error.status if wd_error else (429 if not wd_allowed else None),days=1)
+                if not wd_allowed:
+                    # Rate limited: put the job back after the rest period; not this account's fault.
+                    await retry(conn,j,token,"wikidata_http_429",429,days=WD_COOLDOWN_HOURS/24)
+                else:
+                    await retry(conn,j,token,str(wd_error) if wd_error else "free_follower_count_unavailable",wd_error.status if wd_error else None,days=1)
+        if not wd_allowed and platform=="tiktok":
+            # TikTok has no other free source; return the rest of the claim untouched and stop.
+            for j in jobs[i+CHUNK:]:
+                await retry(conn,j,token,"wikidata_http_429",429,days=WD_COOLDOWN_HOURS/24)
+            break
         await asyncio.sleep(5)
     print(f"[SOCIAL] platform={platform} verified={verified} fresh_follower_counts={metrics} unresolved={missing}",flush=True)
     total=await conn.fetchval("SELECT count(DISTINCT username) FROM influm_worker.social_source_observations WHERE platform=$1",platform)
@@ -195,26 +213,25 @@ async def main():
     validate_target()
     conn=await asyncpg.connect(DATABASE_URL,statement_cache_size=0,timeout=20,command_timeout=30)
     try:
-        cooldown=await conn.fetchval("""
-            SELECT max(next_run_at) FROM influm_worker.collection_jobs
-            WHERE provider='wikidata_public' AND status='retry'
-              AND last_error='wikidata_http_429' AND next_run_at>now()
-        """)
-        if cooldown is not None:
-            print(f"[SOCIAL] shared_source_cooldown_until={cooldown.isoformat()}",flush=True)
+        if await wd_cooldown_active(conn):
+            print(f"[SOCIAL] wikidata_cooldown active ({WD_COOLDOWN_HOURS}h after last 429)",flush=True)
         async with httpx.AsyncClient(timeout=50,follow_redirects=False) as client:
             sources=FreeSources()
             for platform in PLATFORMS:
                 if platform=="instagram" and all(os.getenv(k) for k in ("META_ACCESS_TOKEN","META_IG_BUSINESS_ID","META_GRAPH_VERSION")):
                     print("[SOCIAL] Instagram assigned to rate-limited Meta worker; replenishing candidates only",flush=True)
-                    blocked=await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.collection_jobs WHERE provider='wikidata_public' AND status='retry' AND last_error='wikidata_http_429' AND next_run_at>now())")
+                    blocked=await wd_cooldown_active(conn)
                     pending=await conn.fetchval("SELECT count(*) FROM influm_worker.collection_jobs WHERE platform='instagram' AND provider='wikidata_public' AND status='pending'")
                     if not blocked and pending<5000:
                         try: await discover(conn,client,"instagram")
                         except ProviderError as exc: print(f"[SOCIAL] platform=instagram discovery_error={exc}",flush=True)
                     continue
                 # Recheck shared cooldown after each platform; free official/profile paths still run.
-                blocked=await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.collection_jobs WHERE provider='wikidata_public' AND status='retry' AND last_error='wikidata_http_429' AND next_run_at>now())")
+                blocked=await wd_cooldown_active(conn)
+                if blocked and platform=="tiktok":
+                    # Claiming while resting only pushed every job (and the old cooldown) one more day.
+                    print("[SOCIAL] platform=tiktok skipped: wikidata cooldown",flush=True)
+                    continue
                 await collect_platform(conn,client,platform,sources,wd_allowed=not blocked)
     finally:
         await conn.close()
