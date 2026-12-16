@@ -12,7 +12,7 @@ from social_adapters import (ProviderError, public_profile_link, wikidata_lookup
 
 from free_profile_sources import FreeSources
 
-BATCH = 60
+BATCH = 30
 CHUNK = 15            # smaller VALUES lists keep WDQS well under its timeout
 DISCOVERY_PAGE = 300  # faster queue fill; cursor still prevents rediscovery
 FRESH_DAYS = 365      # follower observations up to one year old are used; observed date is stored
