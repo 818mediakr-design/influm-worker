@@ -207,6 +207,7 @@ async def collect_platform(conn,client,platform,sources,wd_allowed=True):
             await discover(conn,client,platform)
         except ProviderError as exc:
             print(f"[SOCIAL] platform={platform} discovery_error={exc}",flush=True)
+            if exc.status==429: await start_wd_cooldown(conn)
     return True
 
 async def main():
@@ -224,7 +225,9 @@ async def main():
                     pending=await conn.fetchval("SELECT count(*) FROM influm_worker.collection_jobs WHERE platform='instagram' AND provider='wikidata_public' AND status='pending'")
                     if not blocked and pending<5000:
                         try: await discover(conn,client,"instagram")
-                        except ProviderError as exc: print(f"[SOCIAL] platform=instagram discovery_error={exc}",flush=True)
+                        except ProviderError as exc:
+                            print(f"[SOCIAL] platform=instagram discovery_error={exc}",flush=True)
+                            if exc.status==429: await start_wd_cooldown(conn)
                     continue
                 # Recheck shared cooldown after each platform; free official/profile paths still run.
                 blocked=await wd_cooldown_active(conn)
