@@ -7,10 +7,10 @@ jobs:
     steps:
       - name: try pooler hosts
         env:
-          URL: ${{ secrets.NEW_DATABASE_URL }}
+          URL: ${{ secrets.DATABASE_URL }}
         run: |
           sudo apt-get -qq install -y postgresql-client >/dev/null 2>&1 || true
-          for h in aws-1-ap-northeast-2 aws-0-ap-northeast-2; do
-            U=$(echo "$URL" | sed "s/aws-1-ap-northeast-2/$h/")
+          for h in aws-1-ap-northeast-2 aws-0-ap-northeast-2 aws-2-ap-northeast-2; do
+            U=$(echo "$URL" | sed -E "s/aws-[0-9]-ap-northeast-2/$h/")
             if psql "$U" -tAc "select 'OK '||current_user||' '||(select count(*) from influm_worker.profiles_v31)" 2>&1 | tail -1 | sed "s/^/$h: /"; then :; fi
           done
