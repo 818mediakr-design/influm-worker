@@ -25,6 +25,8 @@ jobs:
   run-worker:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # 수집 오류가 실행 전체 실패(실패 메일)로 번지지 않게 함 — 오류는 로그에만 남김
+    continue-on-error: true
 
     steps:
       - name: Checkout repository
@@ -51,6 +53,8 @@ jobs:
   run-public-social:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # 수집 오류가 실행 전체 실패(실패 메일)로 번지지 않게 함 — 오류는 로그에만 남김
+    continue-on-error: true
     permissions:
       contents: read
     steps:
@@ -74,6 +78,8 @@ jobs:
   run-discovery:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # 수집 오류가 실행 전체 실패(실패 메일)로 번지지 않게 함 — 오류는 로그에만 남김
+    continue-on-error: true
     permissions:
       contents: read
     steps:
@@ -94,6 +100,8 @@ jobs:
   run-meta-followers:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # 수집 오류가 실행 전체 실패(실패 메일)로 번지지 않게 함 — 오류는 로그에만 남김
+    continue-on-error: true
     permissions:
       contents: read
     steps:

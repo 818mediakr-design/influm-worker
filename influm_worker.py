@@ -28,6 +28,23 @@ class CollectionError(Exception):
         super().__init__(code)
         self.status = status
 
+# 403 reasons that concern one channel only (private sections, closed channels) — skip that channel and keep going.
+PER_RESOURCE_403 = {"channelSectionForbidden", "channelForbidden", "channelClosed", "channelSuspended", "playlistForbidden"}
+# Quota or rate limits: stop for this run and rest quietly (no failed run).
+QUOTA_REASONS = {"quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded", "RESOURCE_EXHAUSTED"}
+
+def api_reason(exc):
+    return str(exc).split("_", 4)[-1] if str(exc).startswith("youtube_api_http_") else ""
+
+def is_quota(exc):
+    return isinstance(exc, CollectionError) and (exc.status == 429 or api_reason(exc) in QUOTA_REASONS)
+
+def is_key_failure(exc):
+    """True only when the API key itself is rejected (not one channel, not quota)."""
+    if not isinstance(exc, CollectionError) or exc.status not in (401, 403):
+        return False
+    return not is_quota(exc) and api_reason(exc) not in PER_RESOURCE_403
+
 def validate_target():
     if not DATABASE_URL:
         raise RuntimeError("DATABASE_URL missing")
@@ -128,7 +145,7 @@ async def official(client, handle):
             result["engagement"] = Decimal(sum(likes) + sum(comments)) / Decimal(sum(views))
         return result
     except (CollectionError, httpx.HTTPError, ValueError, KeyError) as exc:
-        if isinstance(exc, CollectionError) and exc.status in (401,403):
+        if is_key_failure(exc) or is_quota(exc):
             raise
         reason = str(exc) if isinstance(exc, CollectionError) else type(exc).__name__
         print(f"[INFLUM] official_video_metrics_unavailable reason={reason}", flush=True)
@@ -378,6 +395,8 @@ RUN_SECONDS = int(os.environ.get("INFLUM_YT_RUN_SECONDS", "900"))   # 15-minute 
 MAX_BATCHES = int(os.environ.get("INFLUM_YT_MAX_BATCHES", "120"))    # hard cap: 120 x 50 = 6,000 channels
 MAX_DISCOVERY_CALLS = 40                                             # channelSections calls per run (1 unit each)
 
+QUOTA_HIT=[False]
+
 async def process_batch(conn, client, token, jobs, discovery_budget):
     """Process one claimed batch. Returns (stored, positive, added, discovered, auth_failed, discovery_calls)."""
     stored=positive=added=discovered=calls=0
@@ -420,12 +439,15 @@ async def process_batch(conn, client, token, jobs, discovery_budget):
             for _,result in pairs:
                 added+=await enqueue_social_links(conn,result)
         except CollectionError as exc:
-            auth_failed |= exc.status in (401,403)
+            stop = is_key_failure(exc) or is_quota(exc)
+            auth_failed |= stop
             for job in group:
                 if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM influm_worker.collection_jobs WHERE id=$1 AND lease_token=$2)",job["id"],token):
                     await finish(conn,job,token,error=str(exc),http_status=exc.status)
             print(f"[YT] API error={exc}",flush=True)
-            if auth_failed:
+            if stop:
+                if is_quota(exc):
+                    QUOTA_HIT[0]=True
                 return stored,positive,added,discovered,auth_failed,calls
     # Bounded free discovery from related-channel sections; never collects video metrics.
     for j in ids[:DISCOVERY_LIMIT]:
@@ -436,7 +458,10 @@ async def process_batch(conn, client, token, jobs, discovery_budget):
             discovered+=await discover(conn,client,j["profile_key"])
         except (CollectionError,httpx.HTTPError) as exc:
             print(f"[YT] discovery_error={exc}",flush=True)
-            if isinstance(exc,CollectionError) and exc.status in (401,403):
+            if is_quota(exc):
+                QUOTA_HIT[0]=True; auth_failed=True
+                break
+            if is_key_failure(exc):
                 auth_failed=True
                 break
     return stored,positive,added,discovered,auth_failed,calls
@@ -471,8 +496,14 @@ async def main():
         if totals["claimed"]==0:
             print("[YT] no due jobs",flush=True)
             return
-        if auth_failed or totals["stored"]==0:
-            raise RuntimeError("YouTube API failure or zero stored profiles")
+        if QUOTA_HIT[0]:
+            print("[YT] quota_or_rate_limit reached; resting until next run",flush=True)
+            return
+        if auth_failed:
+            raise RuntimeError("YouTube API key rejected")
+        if totals["stored"]==0:
+            # Dead or closed channels in the queue are marked and skipped; this is not a failure.
+            print("[YT] warning: no profiles stored this run (all claimed channels unavailable)",flush=True)
     finally:
         await conn.close()
 

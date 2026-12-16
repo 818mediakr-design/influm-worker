@@ -37,11 +37,12 @@
 
 | 작업 | 파일 | 내용 | 비밀값 |
 |---|---|---|---|
-| `run-worker` | `influm_worker.py` | YouTube 채널 갱신·관련 채널 발견. 50개 묶음, 실행당 최대 15분·120묶음(`INFLUM_YT_RUN_SECONDS`, `INFLUM_YT_MAX_BATCHES`) | `DATABASE_URL`, `YOUTUBE_API_KEY` |
+| `run-worker` | `influm_worker.py` | YouTube 채널 갱신·관련 채널 발견. 50개 묶음, 실행당 최대 15분·120묶음(`INFLUM_YT_RUN_SECONDS`, `INFLUM_YT_MAX_BATCHES`). 실패 처리는 API 키 자체가 거부될 때만(`is_key_failure`): 한 채널만의 403(`channelSectionForbidden` 등, `PER_RESOURCE_403`)은 건너뛰고, 할당량·속도 제한(`QUOTA_REASONS`, 429)은 그 실행을 조용히 끝내 쉬며, 저장 0건(대기열이 폐쇄 채널뿐)도 경고만 남긴다(2026-12-16, 전에는 관련 채널 섹션 403 하나로 실행 전체가 실패해 실패 메일이 왔다) | `DATABASE_URL`, `YOUTUBE_API_KEY` |
 | `run-public-social` | `social_public_worker.py`, `free_profile_sources.py` | Instagram·TikTok을 Wikidata(P2003·P7085, P8687 팔로워 기록)로 확인. 플랫폼당 실행마다 60개 | `DATABASE_URL` |
 | `run-discovery` | `discovery_worker.py` | YouTube 설명란·공개 디렉터리 링크에서 후보 발견. 대기열 보안 규칙(RLS)은 YouTube를 `UC…` 채널 ID로만 받으므로 `@핸들` 링크와 규칙에 맞지 않는 주소는 건너뛰고 `skipped`로 센다(2026-12-16, 전에는 이 한 줄 때문에 작업 전체가 실패해 실패 메일이 왔다) | `DATABASE_URL`, `YOUTUBE_API_KEY` |
 | `run-meta-followers` | `meta_follower_worker.py` | Instagram 비즈니스 조회 API. 오류 시 1시간 휴식(`free_run_state` 키 `meta_cooldown`) | `DATABASE_URL`, `META_ACCESS_TOKEN`, `META_IG_BUSINESS_ID`, `META_GRAPH_VERSION` |
 
+- 예약 수집 작업 4개에는 `continue-on-error: true`가 걸려 있어 한 작업이 오류가 나도 실행 전체는 성공으로 끝나고 실패 메일이 가지 않는다(2026-12-16, 사용자 요청: 실패 메일 없이). 대신 오류는 작업 로그에만 남으므로, 점검할 때 실행 목록의 초록불만 보지 말고 각 작업 결과·로그를 확인한다.
 - `.github/workflows/bulk_import.yml` — 수동 전용 "INFLUM bulk import"(`bulk_import.py`). 입력 `write=0`(건수만 출력, 기본) / `1`(DB 기록), `fresh_days`(기본 365), `step`(`all` 기본 / `links` / `ids` / `exclude` / `names`), `platforms`·`min_sitelinks`(ids 전용, 인지도 하한 기본 3). `step=links`는 수집된 YouTube 채널 설명란 전체(channels.list, 50개당 1단위)에서 Instagram·TikTok 프로필 주소를 찾아 대기열에 넣는다(2026-12-15 실행: 채널 12,310개에서 TikTok 171·Instagram 663개 발견, 신규 TikTok 20·Instagram 94 — TikTok 확보 수단으로는 수율이 낮음). `step=ids`는 월드 차트용: Wikidata에서 계정 ID가 있는 생존 인물·음악 그룹을 위키백과 언어판 수(sitelinks, 인지도) 순으로 플랫폼별 최대 12,000개 가져온다. YouTube는 채널 ID를 대기열(priority 75)에, Instagram·TikTok은 팔로워 없는 행으로 `profiles_v31`에 넣고, 모두 `world_members`에 기록한다(2026-12-16 실행). `step=exclude`는 직업이 정치인·정치가·외교관(P106)인 인물을 `world_members.excluded=true`로 숨긴다(월드 차트에서 정치인 제외, 사용자 결정). `step=names`는 영어 이름(`name_en`)이 빈 회원을 Wikidata 라벨 API(wbgetentities, 50개씩)로 채운다(영어 월드 페이지용). Instagram은 SPARQL 조회가 자주 시간 초과되므로 이름 보충은 이 단계로 한다.
 - `step=all`이 하는 일:
   - `data/youtube_missing_counts.json`의 구독자 수 빈 채널을 YouTube 대기열에 추가
