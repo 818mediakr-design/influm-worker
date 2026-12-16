@@ -25,7 +25,7 @@
 
 - 비용 0원 원칙: 유료 수집 서비스(Apify 등)는 코드에 남아 있어도 비활성 상태로 둔다. 네이버 도메인은 모든 수집 경로에서 제외한다.
 - 플랫폼 약관을 지킨다. 로그인 우회, 공개 프로필 크롤링, 프록시·IP 회전은 하지 않는다. 429·차단 응답은 우회하지 않고 쉰다.
-- 같은 Supabase 프로젝트(`aiseadvdcyzvbiqsfxzu`)를 818 NEWS와 함께 쓴다. `news_worker` 스키마와 818 NEWS 테이블은 절대 건드리지 않고, `influm_worker` 스키마와 `public.influm_*` 함수만 다룬다.
+- **2026-12-17부터 DB는 별도 계정의 `influm-seoul`(`wqbljllasakmzrxmfozp`, 서울)이다** — 818 NEWS 공용 DB(`aiseadvdcyzvbiqsfxzu`)에서 분리했다. 접속은 세션 풀러 `aws-1-ap-northeast-2.pooler.supabase.com:5432`, 사용자 `influm_worker.wqbljllasakmzrxmfozp`(INFLUM 객체 권한만). 코드의 `EXPECTED_PROJECT`(`influm_worker.py`)가 이 프로젝트가 아니면 실행을 멈춘다.
 - **DB 조회(SELECT)는 Supabase 커넥터로 바로 실행한다. DB를 바꾸는 작업(쓰기 모드 실행, DDL)은 SQL·영향 범위를 보여주고 승인 후 실행한다.**
 - 이 저장소에는 `SUPABASE_ACCESS_TOKEN`이 없어 `supabase/migrations/`가 자동 반영되지 않는다(워크플로는 건너뜀). DDL은 Supabase 커넥터 `apply_migration`으로 실행한다.
 - 저장소는 비공개라 GitHub Actions 무료 실행 시간(월 2,000분)을 쓴다. 실행 시간을 늘리는 변경은 사용량을 먼저 고려한다.
@@ -33,7 +33,7 @@
 
 ## 2. 실행 구조
 
-- `.github/workflows/influm_worker.yml` — 예약 `22 * * * *`(시간당 1번) + 수동 실행 + 수집 코드 push 시. **2026-12-17 DB 부하 축소(사용자 결정):** 작업 4개를 동시에 돌리지 않고 차례로(`needs`) 실행, YouTube는 실행당 5분·40묶음(2,000채널)(`INFLUM_YT_RUN_SECONDS=300`, `INFLUM_YT_MAX_BATCHES=40`), 공개 소셜은 플랫폼당 30개(`BATCH`). DB는 818 NEWS와 공용이라 부하를 늘리는 변경은 피한다:
+- `.github/workflows/influm_worker.yml` — 예약 `22 * * * *`(시간당 1번) + 수동 실행 + 수집 코드 push 시. **2026-12-17 DB 부하 축소(사용자 결정):** 작업 4개를 동시에 돌리지 않고 차례로(`needs`) 실행, YouTube는 실행당 5분·40묶음(2,000채널)(`INFLUM_YT_RUN_SECONDS=300`, `INFLUM_YT_MAX_BATCHES=40`), 공개 소셜은 플랫폼당 30개(`BATCH`). (DB 분리 전 결정, 무료 한도 절약을 위해 유지):
 
 | 작업 | 파일 | 내용 | 비밀값 |
 |---|---|---|---|

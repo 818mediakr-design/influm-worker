@@ -14,7 +14,7 @@ from social_adapters import links_from_public_text
 
 DATABASE_URL = os.environ.get("DATABASE_URL")
 YOUTUBE_API_KEY = os.environ.get("YOUTUBE_API_KEY")
-EXPECTED_PROJECT = "aiseadvdcyzvbiqsfxzu"
+EXPECTED_PROJECT = "wqbljllasakmzrxmfozp"
 BATCH_SIZE = 50
 ANALYTICS_APPROVED = False  # follower-only policy; do not alter the stored repository variable
 DISCOVERY_LIMIT = 5

@@ -16,11 +16,11 @@ on:
 
 concurrency:
   # one migration run per database at a time (several repos may share a project)
-  group: supabase-migrate-aiseadvdcyzvbiqsfxzu
+  group: supabase-migrate-wqbljllasakmzrxmfozp
   cancel-in-progress: false
 
 env:
-  SUPABASE_PROJECT_REF: aiseadvdcyzvbiqsfxzu
+  SUPABASE_PROJECT_REF: wqbljllasakmzrxmfozp
 
 jobs:
   migrate:
