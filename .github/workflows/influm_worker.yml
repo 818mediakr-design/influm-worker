@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       monid_validation:
-        description: 'Bounded live validation: 2 TikTok free, 1 TikTok paid, 2 Instagram Meta-first'
+        description: 'Free-only live validation: 2 TikTok profiles, verify wallet unchanged'
         type: boolean
         default: false
   push:
@@ -29,12 +29,12 @@ on:
 
 concurrency:
   group: influm-collector
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   run-worker:
     # Preserve YouTube's previous twice-daily budget on the two original schedules.
-    if: ${{ !inputs.monid_validation && github.event.schedule != '22 10,22 * * *' }}
+    if: ${{ !inputs.monid_validation && github.event_name != 'push' && github.event.schedule != '22 10,22 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # 수집 오류가 실행 전체 실패(실패 메일)로 번지지 않게 함 — 오류는 로그에만 남김
@@ -66,7 +66,7 @@ jobs:
 
   run-public-social:
     needs: run-worker
-    if: ${{ !cancelled() && !inputs.monid_validation }}
+    if: ${{ !cancelled() && !inputs.monid_validation && github.event_name != 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # 수집 오류가 실행 전체 실패(실패 메일)로 번지지 않게 함 — 오류는 로그에만 남김
@@ -85,7 +85,6 @@ jobs:
       - run: python -m unittest test_social_adapters.py test_monid.py
       - name: Collect free public followers
         env:
-          MONID_API_KEY: ${{ secrets.MONID_API_KEY }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           META_IG_BUSINESS_ID: ${{ secrets.META_IG_BUSINESS_ID || vars.META_IG_BUSINESS_ID }}
@@ -94,7 +93,7 @@ jobs:
 
   run-discovery:
     needs: run-public-social
-    if: ${{ !cancelled() && !inputs.monid_validation && github.event.schedule != '22 10,22 * * *' }}
+    if: ${{ !cancelled() && !inputs.monid_validation && github.event_name != 'push' && github.event.schedule != '22 10,22 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # 수집 오류가 실행 전체 실패(실패 메일)로 번지지 않게 함 — 오류는 로그에만 남김
@@ -120,7 +119,7 @@ jobs:
     needs: run-discovery
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     # 수집 오류가 실행 전체 실패(실패 메일)로 번지지 않게 함 — 오류는 로그에만 남김
     continue-on-error: true
     permissions:
@@ -134,12 +133,12 @@ jobs:
           python-version: '3.11'
       - run: pip install asyncpg==0.30.0 httpx==0.28.1
       - run: python -m unittest test_social_adapters.py test_monid.py
-      - name: Meta-first Instagram and fixed Monid TikTok collection
+      - name: Meta-only Instagram and free-only Monid TikTok collection
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           META_IG_BUSINESS_ID: ${{ secrets.META_IG_BUSINESS_ID || vars.META_IG_BUSINESS_ID }}
           META_GRAPH_VERSION: ${{ secrets.META_GRAPH_VERSION || vars.META_GRAPH_VERSION }}
           MONID_API_KEY: ${{ secrets.MONID_API_KEY }}
-          MONID_VALIDATION: ${{ inputs.monid_validation || false }}
+          MONID_VALIDATION: ${{ inputs.monid_validation || github.event_name == 'push' }}
         run: python monid_social_worker.py

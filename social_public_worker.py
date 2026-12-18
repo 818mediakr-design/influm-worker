@@ -220,25 +220,16 @@ async def main():
         if await wd_cooldown_active(conn):
             print(f"[SOCIAL] wikidata_cooldown active ({WD_COOLDOWN_HOURS}h after last 429)",flush=True)
         async with httpx.AsyncClient(timeout=50,follow_redirects=False) as client:
-            sources=FreeSources()
+            # Candidate discovery only; Instagram metrics are Meta-only and TikTok metrics Monid-free-only.
             for platform in PLATFORMS:
-                if os.getenv("MONID_API_KEY","").strip() or (platform=="instagram" and all(os.getenv(k) for k in ("META_ACCESS_TOKEN","META_IG_BUSINESS_ID","META_GRAPH_VERSION"))):
-                    print(f"[SOCIAL] {platform} assigned to profile worker; replenishing candidates only",flush=True)
-                    blocked=await wd_cooldown_active(conn)
-                    pending=await conn.fetchval("SELECT count(*) FROM influm_worker.collection_jobs WHERE platform=$1 AND provider='wikidata_public' AND status='pending'",platform)
-                    if not blocked and pending<5000:
-                        try: await discover(conn,client,platform)
-                        except ProviderError as exc:
-                            print(f"[SOCIAL] platform={platform} discovery_error={exc}",flush=True)
-                            if exc.status==429: await start_wd_cooldown(conn)
-                    continue
-                # Recheck shared cooldown after each platform; free official/profile paths still run.
+                print(f"[SOCIAL] {platform} assigned to profile worker; replenishing candidates only",flush=True)
                 blocked=await wd_cooldown_active(conn)
-                if blocked and platform=="tiktok":
-                    # Claiming while resting only pushed every job (and the old cooldown) one more day.
-                    print("[SOCIAL] platform=tiktok skipped: wikidata cooldown",flush=True)
-                    continue
-                await collect_platform(conn,client,platform,sources,wd_allowed=not blocked)
+                pending=await conn.fetchval("SELECT count(*) FROM influm_worker.collection_jobs WHERE platform=$1 AND provider='wikidata_public' AND status='pending'",platform)
+                if not blocked and pending<5000:
+                    try: await discover(conn,client,platform)
+                    except ProviderError as exc:
+                        print(f"[SOCIAL] platform={platform} discovery_error={exc}",flush=True)
+                        if exc.status==429: await start_wd_cooldown(conn)
     finally:
         await conn.close()
 
