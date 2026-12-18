@@ -1,13 +1,12 @@
 """Monid REST: only the fixed zero-price TikTok profile endpoint."""
 from decimal import Decimal, InvalidOperation
-import re
 import httpx
 from social_adapters import Profile, ProviderError, count, stable_id, public_profile_link
 
 BASE = "https://api.monid.ai/v1"
 PROVIDER = "sft"
 ENDPOINT = "/free/tiktok/profile"
-INPUTS = ("handle", "username", "uniqueId")
+INPUTS = ("handle",)
 
 class MonidError(ProviderError):
     pass
@@ -41,37 +40,17 @@ def contract_input(doc):
     if p.get("flatFee") is not None and not usd_zero(p["flatFee"],effective_currency):
         raise MonidError("contract_not_free")
     print("[MONID] inspect_price_usd=0",flush=True)
-    # Accept only a verified one-handle schema; no tool discovery or extra parameter.
-    for key in ("inputSchema","input_schema","input","parameters"):
-        schema=doc.get(key)
-        if isinstance(schema,dict):
-            props=schema.get("properties") or schema
-            required=schema.get("required")
-            if isinstance(props,dict):
-                for name in INPUTS:
-                    prop=props.get(name)
-                    if isinstance(prop,dict) and prop.get("type")=="string":
-                        needed=set(required) if isinstance(required,list) else {k for k,v in props.items() if isinstance(v,dict) and v.get("required") is True}
-                        if needed <= {name}:
-                            print(f"[MONID] inspect_input_field={name}",flush=True)
-                            return name
-        if isinstance(schema,list):
-            names={v.get("name"):v for v in schema if isinstance(v,dict) and isinstance(v.get("name"),str)}
-            needed={n for n,v in names.items() if v.get("required") is True}
-            for name in INPUTS:
-                if name in names and names[name].get("type")=="string" and needed <= {name}:
-                    print(f"[MONID] inspect_input_field={name}",flush=True)
-                    return name
-    # Failure diagnostics are public schema shape only (never tokens or profile values).
-    def shape(value,depth=0):
-        if depth>3:return type(value).__name__
-        if isinstance(value,dict):
-            return {k:shape(v,depth+1) for k,v in value.items() if isinstance(k,str) and re.fullmatch(r"[A-Za-z0-9_.$-]{1,40}",k)}
-        if isinstance(value,list):return [shape(v,depth+1) for v in value[:10]]
-        if isinstance(value,str) and value in ("string","object","array","integer","number","boolean","handle","username","uniqueId"):return value
-        if isinstance(value,bool) or value is None:return value
-        return type(value).__name__
-    print(f"[MONID] inspect_doc_keys={sorted(doc)} input_shapes={ {k:shape(v) for k,v in doc.items() if 'input' in k.lower() or 'param' in k.lower() or 'schema' in k.lower()} }",flush=True)
+    # Actual v1 inspect exposes the JSON request schema under input.body.
+    # The documented legacy inputSchema representation is also understood.
+    live_input=doc.get("input")
+    for schema in (live_input.get("body") if isinstance(live_input,dict) else None,doc.get("inputSchema")):
+        if not isinstance(schema,dict):continue
+        props=schema.get("properties") or {}
+        required=schema.get("required") or []
+        prop=props.get("handle")
+        if isinstance(prop,dict) and prop.get("type")=="string" and set(required)<={"handle"}:
+            print("[MONID] inspect_input_field=handle",flush=True)
+            return "handle"
     raise MonidError("contract_input_changed")
 
 def parse_profile(handle, output):
@@ -157,4 +136,13 @@ class MonidClient:
             raise MonidError("provider_http_"+str(status),status if type(status) is int else None)
         if data.get("status") != "COMPLETED":
             raise MonidError("run_not_completed",200)
-        return parse_profile(handle,data.get("output"))
+        try:
+            return parse_profile(handle,data.get("output"))
+        except MonidError:
+            def keys_only(value,depth=0):
+                if depth>3:return type(value).__name__
+                if isinstance(value,dict):return {k:keys_only(v,depth+1) for k,v in value.items()}
+                if isinstance(value,list):return [keys_only(v,depth+1) for v in value[:1]]
+                return type(value).__name__
+            print(f"[MONID] profile_shape={keys_only(data.get('output'))}",flush=True)
+            raise
