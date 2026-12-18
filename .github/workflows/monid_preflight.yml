@@ -1,0 +1,38 @@
+name: Monid credential and endpoint preflight
+on:
+  push:
+    branches: ['monid-preflight-20261218']
+    paths: ['.github/workflows/monid_preflight.yml']
+permissions:
+  contents: read
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check only credential presence and fixed endpoint contracts
+        env:
+          MONID_API_KEY: ${{ secrets.MONID_API_KEY }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+          META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
+          META_IG_BUSINESS_ID: ${{ secrets.META_IG_BUSINESS_ID || vars.META_IG_BUSINESS_ID }}
+          META_GRAPH_VERSION: ${{ secrets.META_GRAPH_VERSION || vars.META_GRAPH_VERSION }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, json, urllib.request, urllib.error
+          for k in ("MONID_API_KEY","YOUTUBE_API_KEY","META_ACCESS_TOKEN","META_IG_BUSINESS_ID","META_GRAPH_VERSION"):
+              print(k+"="+str(bool(os.getenv(k,"").strip())).lower())
+          key=os.getenv("MONID_API_KEY","").strip()
+          if key:
+              for provider,endpoint in (("sft","/free/tiktok/profile"),("litescrape","/tiktok/profile"),("tikhub","/api/v1/instagram/v1/fetch_user_info_by_username")):
+                  req=urllib.request.Request("https://api.monid.ai/v1/inspect",data=json.dumps({"provider":provider,"endpoint":endpoint}).encode(),headers={"Authorization":"Bearer "+key,"Content-Type":"application/json"})
+                  try:
+                      with urllib.request.urlopen(req,timeout=15) as response:
+                          d=json.load(response)
+                      print("CONTRACT",provider,endpoint,json.dumps({"price":{k:d.get("price",{}).get(k) for k in ("type","amount","currency","flatFee")},"properties":{k:v.get("type") for k,v in (d.get("inputSchema") or {}).get("properties",{}).items()},"required":(d.get("inputSchema") or {}).get("required",[])}))
+                  except urllib.error.HTTPError as e:
+                      print("INSPECT_HTTP",provider,endpoint,e.code)
+                  except Exception as e:
+                      print("INSPECT_ERROR",provider,endpoint,type(e).__name__)
+          PY
