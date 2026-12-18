@@ -47,6 +47,10 @@ def contract(amount=0):
 class AdapterTests(unittest.TestCase):
     def test_only_zero_contract(self):
         self.assertEqual(contract_input(contract()),"handle")
+        d=contract();d["price"]={"type":"PER_CALL","amount":{"value":0,"currency":"USD"}}
+        self.assertEqual(contract_input(d),"handle")
+        d["price"]["amount"]["value"]=0.01
+        with self.assertRaises(MonidError):contract_input(d)
         for amount in (0.000001,None,0.01):
             with self.assertRaises(MonidError):contract_input(contract(amount))
         d=contract();d["price"]["flatFee"]=0.0001

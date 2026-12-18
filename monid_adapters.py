@@ -17,30 +17,61 @@ def contract_input(doc):
     if not isinstance(doc, dict) or doc.get("provider") != PROVIDER or doc.get("endpoint") != ENDPOINT:
         raise MonidError("contract_identity")
     p = doc.get("price") or {}
-    # Pricing and schema metadata are public; never print headers or profile response bodies.
-    def public_value(value):
-        if value is None or isinstance(value,(int,float,bool)): return value
-        if isinstance(value,str) and re.fullmatch(r"[A-Za-z0-9._ $/-]{1,40}",value):return value
+    if not isinstance(p,dict):
+        raise MonidError("contract_price")
+    # The live REST response uses a nested USD amount; older docs show a scalar.
+    def usd_zero(value,currency):
         if isinstance(value,dict):
-            return {k:public_value(v) for k,v in value.items() if k in ("type","amount","value","unit","currency","flatFee","price","cost")}
-        return type(value).__name__
-    print(f"[MONID] inspect_price={public_value(p)} price_keys={sorted(p) if isinstance(p,dict) else type(p).__name__}",flush=True)
-    schema_info=doc.get("inputSchema") or {}
-    properties=schema_info.get("properties") or {}
-    print(f"[MONID] inspect_input_types={ {k:v.get('type') for k,v in properties.items() if isinstance(v,dict)} } required={schema_info.get('required')}",flush=True)
-    try:
-        amount = Decimal(str(p.get("amount")))
-        flat = Decimal(str(p.get("flatFee", 0) if p.get("flatFee") is not None else 0))
-    except (InvalidOperation, ValueError, AttributeError):
-        raise MonidError("contract_price") from None
-    if p.get("type") != "PER_CALL" or p.get("currency") != "USD" or amount != 0 or flat != 0:
+            if set(value)-{"value","currency"} or value.get("currency")!="USD":
+                return False
+            if currency not in (None,"USD"):return False
+            currency=value["currency"]
+            value=value.get("value")
+        if currency!="USD" or isinstance(value,bool):return False
+        try:
+            amount=Decimal(str(value))
+            return amount.is_finite() and amount==0
+        except (InvalidOperation,ValueError):
+            return False
+    amount=p.get("amount")
+    currency=p.get("currency")
+    effective_currency=amount.get("currency") if isinstance(amount,dict) else currency
+    if p.get("type")!="PER_CALL" or not usd_zero(amount,currency):
         raise MonidError("contract_not_free")
-    schema = doc.get("inputSchema") or {}
-    props = schema.get("properties") or {}
-    required = schema.get("required") or []
-    for name in INPUTS:
-        if name in props and props[name].get("type") == "string" and set(required) <= {name}:
-            return name
+    if p.get("flatFee") is not None and not usd_zero(p["flatFee"],effective_currency):
+        raise MonidError("contract_not_free")
+    print("[MONID] inspect_price_usd=0",flush=True)
+    # Accept only a verified one-handle schema; no tool discovery or extra parameter.
+    for key in ("inputSchema","input_schema","input","parameters"):
+        schema=doc.get(key)
+        if isinstance(schema,dict):
+            props=schema.get("properties") or schema
+            required=schema.get("required")
+            if isinstance(props,dict):
+                for name in INPUTS:
+                    prop=props.get(name)
+                    if isinstance(prop,dict) and prop.get("type")=="string":
+                        needed=set(required) if isinstance(required,list) else {k for k,v in props.items() if isinstance(v,dict) and v.get("required") is True}
+                        if needed <= {name}:
+                            print(f"[MONID] inspect_input_field={name}",flush=True)
+                            return name
+        if isinstance(schema,list):
+            names={v.get("name"):v for v in schema if isinstance(v,dict) and isinstance(v.get("name"),str)}
+            needed={n for n,v in names.items() if v.get("required") is True}
+            for name in INPUTS:
+                if name in names and names[name].get("type")=="string" and needed <= {name}:
+                    print(f"[MONID] inspect_input_field={name}",flush=True)
+                    return name
+    # Failure diagnostics are public schema shape only (never tokens or profile values).
+    def shape(value,depth=0):
+        if depth>3:return type(value).__name__
+        if isinstance(value,dict):
+            return {k:shape(v,depth+1) for k,v in value.items() if isinstance(k,str) and re.fullmatch(r"[A-Za-z0-9_.$-]{1,40}",k)}
+        if isinstance(value,list):return [shape(v,depth+1) for v in value[:10]]
+        if isinstance(value,str) and value in ("string","object","array","integer","number","boolean","handle","username","uniqueId"):return value
+        if isinstance(value,bool) or value is None:return value
+        return type(value).__name__
+    print(f"[MONID] inspect_doc_keys={sorted(doc)} input_shapes={ {k:shape(v) for k,v in doc.items() if 'input' in k.lower() or 'param' in k.lower() or 'schema' in k.lower()} }",flush=True)
     raise MonidError("contract_input_changed")
 
 def parse_profile(handle, output):
