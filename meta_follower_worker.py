@@ -53,7 +53,7 @@ async def meta_preflight(conn,client,key,ident,version):
         r=await client.get(base+ident,params={"fields":"id,username"},headers=hdr,timeout=20)
         if r.status_code==200:
             d=r.json()
-            print(mask_secret(f"[META] preflight account ok id={d.get('id')} username={d.get('username')}",key),flush=True)
+            print("[META] preflight account ok",flush=True)
             return True
         print("[META] preflight account failed",flush=True)
         log_meta_error(r,key,base+ident)

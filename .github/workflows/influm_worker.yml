@@ -2,6 +2,11 @@ name: INFLUM V3.1 Worker
 
 on:
   workflow_dispatch:
+    inputs:
+      monid_validation:
+        description: 'Bounded live validation: 2 TikTok free, 1 TikTok paid, 2 Instagram Meta-first'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -13,9 +18,14 @@ on:
       - 'discovery_worker.py'
       - 'meta_follower_worker.py'
       - 'test_social_adapters.py'
+      - 'monid_adapters.py'
+      - 'monid_budget.py'
+      - 'monid_social_worker.py'
+      - 'test_monid.py'
       - '.github/workflows/influm_worker.yml'
   schedule:
     - cron: '22 4,16 * * *'
+    - cron: '22 10,22 * * *'
 
 concurrency:
   group: influm-collector
@@ -23,6 +33,8 @@ concurrency:
 
 jobs:
   run-worker:
+    # Preserve YouTube's previous twice-daily budget on the two original schedules.
+    if: ${{ !inputs.monid_validation && github.event.schedule != '22 10,22 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # 수집 오류가 실행 전체 실패(실패 메일)로 번지지 않게 함 — 오류는 로그에만 남김
@@ -54,6 +66,7 @@ jobs:
 
   run-public-social:
     needs: run-worker
+    if: ${{ !cancelled() && !inputs.monid_validation }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # 수집 오류가 실행 전체 실패(실패 메일)로 번지지 않게 함 — 오류는 로그에만 남김
@@ -68,10 +81,11 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install asyncpg==0.30.0 httpx==0.28.1
-      - run: python -m py_compile influm_worker.py social_public_worker.py social_adapters.py free_profile_sources.py
-      - run: python -m unittest test_social_adapters.py
+      - run: python -m py_compile influm_worker.py social_public_worker.py social_adapters.py free_profile_sources.py monid_social_worker.py monid_adapters.py monid_budget.py
+      - run: python -m unittest test_social_adapters.py test_monid.py
       - name: Collect free public followers
         env:
+          MONID_API_KEY: ${{ secrets.MONID_API_KEY }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           META_IG_BUSINESS_ID: ${{ secrets.META_IG_BUSINESS_ID || vars.META_IG_BUSINESS_ID }}
@@ -80,6 +94,7 @@ jobs:
 
   run-discovery:
     needs: run-public-social
+    if: ${{ !cancelled() && !inputs.monid_validation && github.event.schedule != '22 10,22 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     # 수집 오류가 실행 전체 실패(실패 메일)로 번지지 않게 함 — 오류는 로그에만 남김
@@ -103,6 +118,7 @@ jobs:
 
   run-meta-followers:
     needs: run-discovery
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # 수집 오류가 실행 전체 실패(실패 메일)로 번지지 않게 함 — 오류는 로그에만 남김
@@ -117,10 +133,13 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install asyncpg==0.30.0 httpx==0.28.1
-      - name: Official Instagram follower collection
+      - run: python -m unittest test_social_adapters.py test_monid.py
+      - name: Meta-first Instagram and fixed Monid TikTok collection
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           META_ACCESS_TOKEN: ${{ secrets.META_ACCESS_TOKEN }}
           META_IG_BUSINESS_ID: ${{ secrets.META_IG_BUSINESS_ID || vars.META_IG_BUSINESS_ID }}
           META_GRAPH_VERSION: ${{ secrets.META_GRAPH_VERSION || vars.META_GRAPH_VERSION }}
-        run: python meta_follower_worker.py
+          MONID_API_KEY: ${{ secrets.MONID_API_KEY }}
+          MONID_VALIDATION: ${{ inputs.monid_validation || false }}
+        run: python monid_social_worker.py

@@ -24,6 +24,9 @@ WITH due AS (
  WHERE platform=$1 AND provider='wikidata_public'
  AND ((status IN ('pending','retry','completed') AND next_run_at<=now())
  OR (status='running' AND lease_until<now()))
+ AND NOT EXISTS (SELECT 1 FROM influm_worker.profiles_v31 p
+      WHERE p.platform=collection_jobs.platform AND lower(p.username)=collection_jobs.profile_key
+        AND p.followers_count>0 AND p.collected_at>now()-interval '24 hours')
  AND (status<>'completed' OR NOT EXISTS (SELECT 1 FROM influm_worker.collection_jobs other WHERE other.platform=collection_jobs.platform AND other.profile_key=collection_jobs.profile_key AND other.id<>collection_jobs.id AND other.status IN ('pending','retry','running','processing')))
  ORDER BY (status='pending') DESC,priority DESC,next_run_at,id
  LIMIT $2 FOR UPDATE SKIP LOCKED
@@ -219,14 +222,14 @@ async def main():
         async with httpx.AsyncClient(timeout=50,follow_redirects=False) as client:
             sources=FreeSources()
             for platform in PLATFORMS:
-                if platform=="instagram" and all(os.getenv(k) for k in ("META_ACCESS_TOKEN","META_IG_BUSINESS_ID","META_GRAPH_VERSION")):
-                    print("[SOCIAL] Instagram assigned to rate-limited Meta worker; replenishing candidates only",flush=True)
+                if os.getenv("MONID_API_KEY","").strip() or (platform=="instagram" and all(os.getenv(k) for k in ("META_ACCESS_TOKEN","META_IG_BUSINESS_ID","META_GRAPH_VERSION"))):
+                    print(f"[SOCIAL] {platform} assigned to profile worker; replenishing candidates only",flush=True)
                     blocked=await wd_cooldown_active(conn)
-                    pending=await conn.fetchval("SELECT count(*) FROM influm_worker.collection_jobs WHERE platform='instagram' AND provider='wikidata_public' AND status='pending'")
+                    pending=await conn.fetchval("SELECT count(*) FROM influm_worker.collection_jobs WHERE platform=$1 AND provider='wikidata_public' AND status='pending'",platform)
                     if not blocked and pending<5000:
-                        try: await discover(conn,client,"instagram")
+                        try: await discover(conn,client,platform)
                         except ProviderError as exc:
-                            print(f"[SOCIAL] platform=instagram discovery_error={exc}",flush=True)
+                            print(f"[SOCIAL] platform={platform} discovery_error={exc}",flush=True)
                             if exc.status==429: await start_wd_cooldown(conn)
                     continue
                 # Recheck shared cooldown after each platform; free official/profile paths still run.
