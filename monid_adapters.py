@@ -1,5 +1,6 @@
 """Monid REST: only the fixed zero-price TikTok profile endpoint."""
 from decimal import Decimal, InvalidOperation
+import re
 import httpx
 from social_adapters import Profile, ProviderError, count, stable_id, public_profile_link
 
@@ -16,6 +17,17 @@ def contract_input(doc):
     if not isinstance(doc, dict) or doc.get("provider") != PROVIDER or doc.get("endpoint") != ENDPOINT:
         raise MonidError("contract_identity")
     p = doc.get("price") or {}
+    # Pricing and schema metadata are public; never print headers or profile response bodies.
+    def public_value(value):
+        if value is None or isinstance(value,(int,float,bool)): return value
+        if isinstance(value,str) and re.fullmatch(r"[A-Za-z0-9._ $/-]{1,40}",value):return value
+        if isinstance(value,dict):
+            return {k:public_value(v) for k,v in value.items() if k in ("type","amount","value","unit","currency","flatFee","price","cost")}
+        return type(value).__name__
+    print(f"[MONID] inspect_price={public_value(p)} price_keys={sorted(p) if isinstance(p,dict) else type(p).__name__}",flush=True)
+    schema_info=doc.get("inputSchema") or {}
+    properties=schema_info.get("properties") or {}
+    print(f"[MONID] inspect_input_types={ {k:v.get('type') for k,v in properties.items() if isinstance(v,dict)} } required={schema_info.get('required')}",flush=True)
     try:
         amount = Decimal(str(p.get("amount")))
         flat = Decimal(str(p.get("flatFee", 0) if p.get("flatFee") is not None else 0))
