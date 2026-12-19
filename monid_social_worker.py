@@ -18,6 +18,10 @@ RECENT = """SELECT EXISTS(SELECT 1 FROM influm_worker.profiles_v31
 def log(name,status,reason):
     print(f"[MONID] platform=tiktok account={name} endpoint={PROVIDER}:{ENDPOINT} http={status} result={reason}",flush=True)
 
+def retry_days(attempts):
+    """Back off missing metrics from 6 hours up to 2 days."""
+    return min(2, 0.25 * 2 ** min(3, max(0, attempts - 1)))
+
 class Collector:
     def __init__(self,conn,client,key,run_id):
         self.conn=conn
@@ -57,11 +61,13 @@ class Collector:
             return None
         self.attempted["free"]+=1
         print(f"[MONID] reserved {reservation}",flush=True)
+        self.failure=("social_metrics_unavailable",None)
         profile=None
         try:
             profile=await self.api.profile(name)
             log(name,200,f"followers={profile.followers_count}")
         except MonidError as e:
+            self.failure=(str(e)[:80],e.status)
             log(name,e.status,str(e))
             if e.status in (401,402,403,429) or str(e).startswith("contract_"):
                 self.halted=True
@@ -76,6 +82,7 @@ class Collector:
             return
         token=uuid.uuid4()
         jobs=await self.conn.fetch(CLAIM,"tiktok",limit,token)
+        failures=0
         try:
             for j in jobs:
                 if self.halted or asyncio.get_running_loop().time()>=deadline:break
@@ -89,10 +96,16 @@ class Collector:
                 p=await self.call(name)
                 if self.halted:break
                 if p and await save_free(self.conn,j,token,p):
+                    failures=0
                     self.attempted["saved"]+=1
                     print(f"[MONID] db_saved platform=tiktok account={name} followers={p.followers_count}",flush=True)
                 else:
-                    await retry(self.conn,j,token,"social_metrics_unavailable",days=1/4)
+                    reason,status=self.failure
+                    await retry(self.conn,j,token,reason,status,days=retry_days(j["attempts"]))
+                    failures=failures+1 if (status in (500,502,503,504) or reason.startswith(("transport_", "parse_", "invalid_payload"))) else 0
+                    if failures>=3:
+                        print("[MONID] repeated provider or schema failure; end this batch",flush=True)
+                        break
         finally:
             await meta.release(self.conn,token)
         if self.initial_balance is not None and self.last_balance is not None:
