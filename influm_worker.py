@@ -196,7 +196,8 @@ WITH due AS (
       AND ((status IN ('pending','retry','completed') AND next_run_at <= now())
            OR ($3 AND status='retry' AND last_error='analytics_approval_pending')
            OR (status = 'running' AND lease_until < now()))
-    ORDER BY (status='pending') DESC, next_run_at, priority DESC, id
+    ORDER BY (status='running' OR (status='retry' AND last_error='expired_lease')) DESC,
+             (status='pending') DESC, next_run_at, priority DESC, id
     LIMIT $1 FOR UPDATE SKIP LOCKED
 )
 UPDATE influm_worker.collection_jobs j
