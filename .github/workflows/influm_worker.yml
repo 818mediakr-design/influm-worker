@@ -65,6 +65,8 @@ jobs:
 
 
   run-public-social:
+    outputs:
+      tests_passed: ${{ steps.suite.outputs.passed }}
     needs: run-worker
     if: ${{ !cancelled() && !inputs.monid_validation && github.event_name != 'push' }}
     runs-on: ubuntu-latest
@@ -82,7 +84,10 @@ jobs:
           python-version: '3.11'
       - run: pip install asyncpg==0.30.0 httpx==0.28.1
       - run: python -m py_compile influm_worker.py social_public_worker.py social_adapters.py free_profile_sources.py monid_social_worker.py monid_adapters.py monid_budget.py
-      - run: python -m unittest test_social_adapters.py test_monid.py
+      - id: suite
+        run: |
+          python -m unittest test_social_adapters.py test_monid.py
+          echo "passed=true" >> "$GITHUB_OUTPUT"
       - name: Collect free public followers
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
@@ -116,7 +121,7 @@ jobs:
         run: python discovery_worker.py
 
   run-meta-followers:
-    needs: run-discovery
+    needs: [run-discovery, run-public-social]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -132,7 +137,8 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install asyncpg==0.30.0 httpx==0.28.1
-      - run: python -m unittest test_social_adapters.py test_monid.py
+      - if: ${{ needs.run-public-social.outputs.tests_passed != 'true' }}
+        run: python -m unittest test_social_adapters.py test_monid.py
       - name: Meta-only Instagram and free-only Monid TikTok collection
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
