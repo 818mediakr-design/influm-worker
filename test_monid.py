@@ -66,6 +66,14 @@ class AdapterTests(unittest.TestCase):
         for missing in (None,0,"123",False):
             data["stats"]["followerCount"]=missing
             with self.assertRaises(MonidError):parse_profile("example",data)
+    def test_flat_profile_shape(self):
+        flat={"handle":"Example","displayName":"Ex","bio":"","followers":77,"following":1,"posts":2,"verified":False,"private":False,"avatarUrl":"","url":"","likes":3}
+        p=parse_profile("example",flat)
+        self.assertEqual((p.followers_count,p.username,p.platform_user_id),(77,"example",None))
+        with self.assertRaises(MonidError):parse_profile("wrong",flat)
+        with self.assertRaises(MonidError):parse_profile("example",{**flat,"private":True})
+        for missing in (None,0,"77",False):
+            with self.assertRaises(MonidError):parse_profile("example",{**flat,"followers":missing})
     def test_naver_rejected(self):
         self.assertIsNone(public_profile_link("https://naver.com/example"))
         self.assertIsNone(public_profile_link("https://blog.naver.com/example"))

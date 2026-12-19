@@ -62,6 +62,13 @@ def parse_profile(handle, output):
         data = data["data"]
     if isinstance(data.get("userInfo"), dict):
         data = data["userInfo"]
+    # Current Monid free endpoint returns a flat profile: handle/followers/private/...
+    if "handle" in data and "followers" in data and "user" not in data:
+        h = data.get("handle")
+        data = {"user": {"uniqueId": h.removeprefix("@") if isinstance(h, str) else h,
+                         "id": data.get("id"), "nickname": data.get("displayName"),
+                         "privateAccount": data.get("private")},
+                "stats": {"followerCount": data.get("followers")}}
     user, stats = data.get("user"), data.get("stats")
     if not isinstance(user, dict) or not isinstance(stats, dict):
         raise MonidError("parse_user_stats")
